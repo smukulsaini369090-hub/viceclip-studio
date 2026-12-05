@@ -32,7 +32,6 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
 }) => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (["INPUT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
       if (e.key === "Escape" && isOpen) {
         onClose();
       }
@@ -46,8 +45,17 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
   const categories = ["Playback", "Trimming", "Navigation"] as const;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-studio-900 border border-studio-700/80 rounded-xl max-w-lg w-full max-h-[85vh] flex flex-col p-5 shadow-2xl ring-1 ring-white/5">
+    <div
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Keyboard shortcuts"
+    >
+      <div
+        className="bg-studio-900 border border-studio-700/80 rounded-xl max-w-lg w-full max-h-[85vh] flex flex-col p-5 shadow-2xl ring-1 ring-white/5"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-studio-800">
           <div>
@@ -59,6 +67,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
           </div>
           <button
             onClick={onClose}
+            aria-label="Close keyboard shortcuts"
             className="text-studio-400 hover:text-white text-xs font-mono p-1 rounded hover:bg-studio-800 transition-colors"
           >
             <X className="w-4 h-4" />

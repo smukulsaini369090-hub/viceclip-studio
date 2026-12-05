@@ -354,22 +354,24 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
         </div>
 
         {/* Legend */}
-        <div className="flex items-center justify-between text-[11px] font-mono text-studio-500">
-          <div className="flex items-center gap-4">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-slate-400" /> Retention curve
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2 text-[11px] font-mono text-studio-500">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0" /> Retention curve
             </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-studio-600" /> Audio waveform
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="w-2 h-2 rounded-full bg-studio-600 shrink-0" /> Audio waveform
             </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-tally-red/70" /> Audio spikes
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="w-2 h-2 rounded-full bg-tally-red/70 shrink-0" /> Audio spikes
             </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-tally-amber" /> Active clip zone
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="w-2 h-2 rounded-full bg-tally-amber shrink-0" /> Active clip zone
             </span>
           </div>
-          <div>Shortcuts: Space (Play) | J/L (Seek) | I/O (Trim) | Arrows (0.1s step)</div>
+          <div className="text-[10px] sm:text-[11px] text-studio-500/90 leading-relaxed">
+            Shortcuts: <span className="text-studio-400">Space</span> (Play) · <span className="text-studio-400">J/L</span> (Seek) · <span className="text-studio-400">I/O</span> (Trim) · <span className="text-studio-400">←/→</span> (0.1s)
+          </div>
         </div>
       </div>
 

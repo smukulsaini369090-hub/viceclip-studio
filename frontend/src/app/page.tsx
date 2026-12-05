@@ -79,13 +79,39 @@ export default function StudioPage() {
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [uploadKitClip, setUploadKitClip] = useState<ClipCandidate | null>(null);
 
-  // Global '?' shortcut key listener
+  const closeAllOverlays = () => {
+    setIsSettingsOpen(false);
+    setIsBatchOpen(false);
+    setIsVaultOpen(false);
+    setIsCacheOpen(false);
+    setIsShortcutsOpen(false);
+    setUploadKitClip(null);
+  };
+
+  const openOverlay = (target: "settings" | "batch" | "vault" | "cache" | "shortcuts") => {
+    closeAllOverlays();
+    if (target === "settings") setIsSettingsOpen(true);
+    if (target === "batch") setIsBatchOpen(true);
+    if (target === "vault") setIsVaultOpen(true);
+    if (target === "cache") setIsCacheOpen(true);
+    if (target === "shortcuts") setIsShortcutsOpen(true);
+  };
+
+  // Global '?' shortcut & 'Escape' key listeners
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (["INPUT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
+      if (e.key === "Escape") {
+        closeAllOverlays();
+        return;
+      }
+      if (["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement)?.tagName)) return;
       if (e.key === "?" || (e.shiftKey && e.key === "/")) {
         e.preventDefault();
-        setIsShortcutsOpen((prev) => !prev);
+        setIsShortcutsOpen((prev) => {
+          const next = !prev;
+          if (next) closeAllOverlays();
+          return next;
+        });
       }
     };
     window.addEventListener("keydown", handleGlobalKeyDown);
@@ -226,11 +252,11 @@ export default function StudioPage() {
         systemStatus={systemStatus}
         vramUsedMb={telemetry.vram_used_mb}
         vramTotalMb={telemetry.vram_total_mb}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenBatchQueue={() => setIsBatchOpen(true)}
-        onOpenRetentionVault={() => setIsVaultOpen(true)}
-        onOpenCache={() => setIsCacheOpen(true)}
-        onOpenShortcuts={() => setIsShortcutsOpen(true)}
+        onOpenSettings={() => openOverlay("settings")}
+        onOpenBatchQueue={() => openOverlay("batch")}
+        onOpenRetentionVault={() => openOverlay("vault")}
+        onOpenCache={() => openOverlay("cache")}
+        onOpenShortcuts={() => openOverlay("shortcuts")}
       />
 
       {/* Main Studio Viewport */}
@@ -285,7 +311,7 @@ export default function StudioPage() {
         {/* Studio Dual-Pane: Heatmap Timeline + 9:16 Playground */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Pane (Timeline & Trimmer) */}
-          <div className="lg:col-span-7 space-y-6">
+          <div className="lg:col-span-6 xl:col-span-6 space-y-6">
             <HeatmapTimeline
               videoSrc={videoSrc}
               durationSec={durationSec}
@@ -298,7 +324,7 @@ export default function StudioPage() {
           </div>
 
           {/* Right Pane (Live 9:16 Canvas & Caption Presets) */}
-          <div className="lg:col-span-5 space-y-6">
+          <div className="lg:col-span-6 xl:col-span-6 space-y-6">
             <LayoutCaptionPlayground
               activeClip={activeClip}
               captionTheme={settings.caption_theme}
@@ -357,7 +383,10 @@ export default function StudioPage() {
                   isActive={activeClip?.clip_id === clip.clip_id}
                   onSelect={() => setActiveClip(clip)}
                   onRender={() => handleRenderClip(clip)}
-                  onOpenUploadKit={() => setUploadKitClip(clip)}
+                  onOpenUploadKit={() => {
+                    closeAllOverlays();
+                    setUploadKitClip(clip);
+                  }}
                   isRendering={renderingClipId === clip.clip_id}
                 />
               ))}

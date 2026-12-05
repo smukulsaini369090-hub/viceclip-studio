@@ -95,25 +95,36 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
   };
 
   return (
-    <div className="fixed inset-y-0 right-0 z-50 w-full max-w-md bg-studio-900 border-l border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto">
-      {/* Drawer Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-studio-800">
-        <div>
-          <h3 className="font-medium text-studio-100 text-sm tracking-tight flex items-center gap-2">
-            <span>Upload kit</span>
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-studio-800 text-studio-300 border border-studio-700">
-              {clip.clip_id}
-            </span>
-          </h3>
-          <p className="text-xs text-studio-400 mt-0.5">Optimized for YouTube Shorts distribution</p>
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex justify-end"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Upload kit"
+    >
+      <div
+        className="w-full max-w-md bg-studio-900 border-l border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto h-full"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Drawer Header */}
+        <div className="flex items-center justify-between pb-4 border-b border-studio-800">
+          <div>
+            <h3 className="font-medium text-studio-100 text-sm tracking-tight flex items-center gap-2">
+              <span>Upload kit</span>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-studio-800 text-studio-300 border border-studio-700">
+                {clip.clip_id}
+              </span>
+            </h3>
+            <p className="text-xs text-studio-400 mt-0.5">Optimized for YouTube Shorts distribution</p>
+          </div>
+          <button
+            onClick={onClose}
+            aria-label="Close upload kit"
+            className="p-1.5 rounded bg-studio-800 hover:bg-studio-700 text-studio-400 hover:text-white transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-        <button
-          onClick={onClose}
-          className="p-1.5 rounded bg-studio-800 hover:bg-studio-700 text-studio-400 hover:text-white transition-colors"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
 
       <div className="py-4 space-y-5 flex-1">
         {/* Viral Title Options */}
@@ -220,6 +231,7 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
           </button>
         </div>
       </div>
+    </div>
     </div>
   );
 };

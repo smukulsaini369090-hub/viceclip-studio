@@ -73,7 +73,7 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({ telemetry }) => {
               {vramUsed} <span className="text-studio-500">/ {vramTotal} MB</span>
             </span>
             <span
-              className={`px-1.5 py-0.2 rounded text-[10px] tabular-nums font-medium ${
+              className={`px-1.5 py-0.5 rounded text-[10px] tabular-nums font-medium ${
                 vramPct > 85 ? "bg-tally-red/20 text-tally-red border border-tally-red/40" : "bg-studio-900 text-studio-300 border border-studio-800"
               }`}
             >
@@ -86,6 +86,7 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({ telemetry }) => {
             onClick={() => setIsConsoleOpen(!isConsoleOpen)}
             className="p-1 rounded bg-studio-900 hover:bg-studio-850 border border-studio-800 text-studio-400 hover:text-white transition-colors"
             title="Toggle console log stream"
+            aria-label="Toggle console log stream"
           >
             {isConsoleOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
           </button>

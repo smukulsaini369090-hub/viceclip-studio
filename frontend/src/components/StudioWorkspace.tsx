@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Play,
   Copy,
@@ -46,6 +46,15 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   const [pastedJson, setPastedJson] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
   const [isParsing, setIsParsing] = useState(false);
+
+  useEffect(() => {
+    if (!showManualModal) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowManualModal(false);
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [showManualModal]);
 
   const handleCopyPrompt = async () => {
     if (!manualPrompt) return;
@@ -223,8 +232,17 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
       {/* Manual Gemini Web Mode Modal */}
       {showManualModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-studio-900 border border-studio-700/80 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowManualModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Manual Gemini web ingest"
+        >
+          <div
+            className="bg-studio-900 border border-studio-700/80 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between pb-3 border-b border-studio-800">
               <div>
                 <h3 className="font-medium text-studio-100 text-sm tracking-tight flex items-center gap-2">

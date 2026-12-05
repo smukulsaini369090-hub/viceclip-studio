@@ -56,23 +56,34 @@ export const SmartCacheSidebar: React.FC<SmartCacheSidebarProps> = ({
   };
 
   return (
-    <div className="fixed inset-y-0 left-0 z-50 w-full max-w-sm bg-studio-900 border-r border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto">
-      {/* Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-studio-800">
-        <div>
-          <h3 className="font-medium text-studio-100 text-sm tracking-tight flex items-center gap-2">
-            <HardDrive className="w-4 h-4 text-studio-400" />
-            <span>Smart cache library</span>
-          </h3>
-          <p className="text-xs text-studio-400 mt-0.5">Instant zero-wait reload history</p>
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex justify-start"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Smart cache library"
+    >
+      <div
+        className="w-full max-w-sm bg-studio-900 border-r border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto h-full"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between pb-4 border-b border-studio-800">
+          <div>
+            <h3 className="font-medium text-studio-100 text-sm tracking-tight flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-studio-400" />
+              <span>Smart cache library</span>
+            </h3>
+            <p className="text-xs text-studio-400 mt-0.5">Instant zero-wait reload history</p>
+          </div>
+          <button
+            onClick={onClose}
+            aria-label="Close smart cache library"
+            className="p-1.5 rounded bg-studio-800 hover:bg-studio-700 text-studio-400 hover:text-white transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-        <button
-          onClick={onClose}
-          className="p-1.5 rounded bg-studio-800 hover:bg-studio-700 text-studio-400 hover:text-white transition-colors"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
 
       {/* Videos List */}
       <div className="py-4 space-y-3 flex-1">
@@ -120,6 +131,7 @@ export const SmartCacheSidebar: React.FC<SmartCacheSidebarProps> = ({
           </div>
         ))}
       </div>
+    </div>
     </div>
   );
 };
