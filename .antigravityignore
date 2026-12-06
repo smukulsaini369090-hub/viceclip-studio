@@ -1,0 +1,52 @@
+# ==============================================================================
+# ANTIGRAVITY ENVIRONMENT & SENSITIVITY IGNORE RULES
+# ==============================================================================
+
+# Credentials & Secrets
+.env
+.env.*
+!.env.example
+!.env*.example
+google-services.json
+*.jks
+*.keystore
+*.key
+certs/*.key
+*.pem
+*.p12
+*.pfx
+*.cert
+*.crt
+
+# Local Databases & State
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Heavy Dependencies & Caches
+node_modules/
+.venv/
+venv/
+__pycache__/
+.git/
+dist/
+build/
+.next/
+.gradle/
+.idea/
+.vscode/
+*.apk
+*.aab
+
+# Agent Artifacts, Backups & Large Media
+.agents/_backup_*
+_staging/
+scratch_*
+*.bak
+cache/
+output/
+*.mp4
+*.m4a
+*.wav
+assets/*.wav
