@@ -1,15 +1,21 @@
 "use client";
 
-import React, { useState } from "react";
-import { Layout, Type, Shield, Heart, MessageCircle, Share2 } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Layout, Type, Shield, Heart, MessageCircle, Share2, Languages, Zap } from "lucide-react";
 import { ClipCandidate, CropOverride } from "@/types";
 
 interface LayoutCaptionPlaygroundProps {
   activeClip: ClipCandidate | null;
+  videoSrc?: string;
   captionTheme: "vice_city_neon" | "rockstar_bold" | "clean_minimal";
-  layoutMode?: "split" | "pure_916" | "blurred";
+  captionLanguage?: "hinglish" | "english";
+  captionDensity?: "slam_1" | "opus_3";
+  layoutMode?: "auto" | "split" | "pure_916" | "blurred";
+  showRetentionBar?: boolean;
   onChangeTheme: (theme: "vice_city_neon" | "rockstar_bold" | "clean_minimal") => void;
-  onChangeLayoutMode?: (mode: "split" | "pure_916" | "blurred") => void;
+  onChangeCaptionLanguage?: (lang: "hinglish" | "english") => void;
+  onChangeCaptionDensity?: (density: "slam_1" | "opus_3") => void;
+  onChangeLayoutMode?: (mode: "auto" | "split" | "pure_916" | "blurred") => void;
   onUpdateCrop: (crop: CropOverride) => void;
 }
 
@@ -17,20 +23,76 @@ type SafeZonePlatform = "none" | "shorts" | "tiktok" | "reels";
 
 export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = ({
   activeClip,
+  videoSrc,
   captionTheme,
+  captionLanguage = "hinglish",
+  captionDensity = "opus_3",
   layoutMode: controlledLayoutMode,
+  showRetentionBar = true,
   onChangeTheme,
+  onChangeCaptionLanguage,
+  onChangeCaptionDensity,
   onChangeLayoutMode,
   onUpdateCrop,
 }) => {
-  const [localLayoutMode, setLocalLayoutMode] = useState<"split" | "pure_916" | "blurred">("split");
+  const [localLayoutMode, setLocalLayoutMode] = useState<"auto" | "split" | "pure_916" | "blurred">("split");
   const layoutMode = controlledLayoutMode ?? localLayoutMode;
-  const setLayoutMode = (mode: "split" | "pure_916" | "blurred") => {
+  const setLayoutMode = (mode: "auto" | "split" | "pure_916" | "blurred") => {
     setLocalLayoutMode(mode);
     onChangeLayoutMode?.(mode);
   };
   const [bannerVariant, setBannerVariant] = useState<"A" | "B">("A");
   const [safeZonePlatform, setSafeZonePlatform] = useState<SafeZonePlatform>("shorts");
+  const [activeWordIdx, setActiveWordIdx] = useState(1);
+
+  const previewTopRef = useRef<HTMLVideoElement | null>(null);
+  const previewMainRef = useRef<HTMLVideoElement | null>(null);
+  const previewBgRef = useRef<HTMLVideoElement | null>(null);
+
+  const seekTimeSec = Math.max(0.5, (activeClip?.start_sec ?? 0) + 1.5);
+  const activeCoverUrl = activeClip?.cover_image_url || "";
+  const hasLiveMedia = Boolean(videoSrc || activeCoverUrl);
+
+  // Sync live video preview frames to active clip window
+  useEffect(() => {
+    [previewTopRef.current, previewMainRef.current, previewBgRef.current].forEach((el) => {
+      if (el && el.readyState >= 1) {
+        try {
+          el.currentTime = seekTimeSec;
+        } catch {
+          // ignore seek race before metadata load
+        }
+      }
+    });
+  }, [seekTimeSec, videoSrc, layoutMode]);
+
+  // Kinetic caption preview cycle (1-word slam vs 3-word opus pop with [POWER] tilt)
+  const sampleWords =
+    captionLanguage === "hinglish"
+      ? [
+          { word: "BHAI", power: false },
+          { word: "STOPPED!", power: true },
+          { word: "DEKHO", power: false },
+        ]
+      : [
+          { word: "WAIT", power: false },
+          { word: "STOPPED!", power: true },
+          { word: "WATCH", power: false },
+        ];
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setActiveWordIdx((prev) => (prev + 1) % sampleWords.length);
+    }, 650);
+    return () => clearInterval(id);
+  }, [sampleWords.length]);
+
+  const accentTextClass =
+    captionTheme === "vice_city_neon"
+      ? "text-tally-amber"
+      : captionTheme === "rockstar_bold"
+      ? "text-tally-emerald"
+      : "text-sky-300";
 
   // Sample banner text
   const bannerTextA = activeClip?.top_banner_text_a || activeClip?.banner_text_a || "DID YOU SPOT THIS IN GTA 6?";
@@ -49,10 +111,18 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
         </div>
 
         {/* Layout Mode Selector */}
-        <div className="flex items-center gap-1 bg-studio-950 border border-studio-800 p-1 rounded-lg text-[11px] font-mono shadow-sm self-start xl:self-auto">
+        <div className="flex flex-wrap items-center gap-1 bg-studio-950 border border-studio-800 p-1 rounded-lg text-[11px] font-mono shadow-sm self-start xl:self-auto">
+          <button
+            onClick={() => setLayoutMode("auto")}
+            className={`px-2 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
+              layoutMode === "auto" ? "bg-studio-800 text-tally-amber font-medium shadow-studio-card" : "text-studio-400 hover:text-white"
+            }`}
+          >
+            Auto
+          </button>
           <button
             onClick={() => setLayoutMode("split")}
-            className={`px-2.5 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
+            className={`px-2 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
               layoutMode === "split" ? "bg-studio-800 text-tally-amber font-medium shadow-studio-card" : "text-studio-400 hover:text-white"
             }`}
           >
@@ -60,7 +130,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
           </button>
           <button
             onClick={() => setLayoutMode("pure_916")}
-            className={`px-2.5 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
+            className={`px-2 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
               layoutMode === "pure_916" ? "bg-studio-800 text-tally-amber font-medium shadow-studio-card" : "text-studio-400 hover:text-white"
             }`}
           >
@@ -68,7 +138,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
           </button>
           <button
             onClick={() => setLayoutMode("blurred")}
-            className={`px-2.5 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
+            className={`px-2 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
               layoutMode === "blurred" ? "bg-studio-800 text-tally-amber font-medium shadow-studio-card" : "text-studio-400 hover:text-white"
             }`}
           >
@@ -87,6 +157,11 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
           </div>
 
           <div className="relative w-[225px] h-[400px] bg-studio-950 rounded-2xl overflow-hidden border border-studio-700 shadow-2xl flex flex-col select-none ring-1 ring-white/5">
+            {showRetentionBar && (
+              <div className="absolute top-0 left-0 right-0 h-[3px] bg-studio-800 z-40">
+                <div className="h-full w-[62%] bg-tally-amber" />
+              </div>
+            )}
             {/* Hardware Camera Viewport Framing Marks */}
             <div className="absolute top-1.5 left-1.5 text-[10px] text-studio-500/40 font-mono pointer-events-none select-none z-10">⌜</div>
             <div className="absolute top-1.5 right-1.5 text-[10px] text-studio-500/40 font-mono pointer-events-none select-none z-10">⌝</div>
@@ -119,60 +194,162 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
             </div>
 
             {/* Canvas Framing Body */}
-            {layoutMode === "split" ? (
+            {layoutMode === "split" || layoutMode === "auto" ? (
               <>
-                {/* Top 35% Facecam Region */}
-                <div className="relative h-[35%] bg-studio-850 border-b border-studio-700/80 flex items-end justify-center pb-2 overflow-hidden">
-                  <div className="text-[10px] font-mono text-studio-300 flex flex-col items-center leading-tight">
+                {/* Top 35% Facecam Region + 2px Amber Split Divider */}
+                <div className="relative h-[35%] bg-studio-850 border-b-2 border-tally-amber flex items-end justify-center overflow-hidden">
+                  {videoSrc ? (
+                    <video
+                      ref={previewTopRef}
+                      src={videoSrc}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      onLoadedMetadata={(e) => {
+                        e.currentTarget.currentTime = seekTimeSec;
+                      }}
+                      className="w-full h-full object-cover object-top"
+                    />
+                  ) : activeCoverUrl ? (
+                    <img src={activeCoverUrl} alt="Facecam frame" className="w-full h-full object-cover object-top" />
+                  ) : null}
+                  <div
+                    className={`relative z-10 text-[9.5px] font-mono text-studio-200 flex flex-col items-center leading-tight px-2 py-1 rounded ${
+                      hasLiveMedia ? "mb-1.5 bg-black/60 backdrop-blur-[1px]" : "pb-2"
+                    }`}
+                  >
                     <span className="font-medium">Facecam (top 35%)</span>
-                    <span className="text-[8.5px] text-studio-500">Auto-tracked crop</span>
+                    <span className="text-[8px] text-studio-400">Corner-safe track</span>
                   </div>
                 </div>
 
                 {/* Bottom 65% Gameplay Region */}
-                <div className="relative h-[65%] bg-studio-900 flex items-center justify-center pb-14 overflow-hidden">
-                  <div className="text-[10.5px] font-mono text-studio-300 flex flex-col items-center gap-0.5">
+                <div className="relative h-[65%] bg-studio-900 flex items-center justify-center overflow-hidden">
+                  {videoSrc ? (
+                    <video
+                      ref={previewMainRef}
+                      src={videoSrc}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      onLoadedMetadata={(e) => {
+                        e.currentTarget.currentTime = seekTimeSec;
+                      }}
+                      className="w-full h-full object-cover object-center"
+                    />
+                  ) : activeCoverUrl ? (
+                    <img src={activeCoverUrl} alt="Gameplay frame" className="w-full h-full object-cover object-bottom" />
+                  ) : null}
+                  <div
+                    className={`relative z-10 text-[10px] font-mono text-studio-200 flex flex-col items-center gap-0.5 px-2.5 py-1 rounded ${
+                      hasLiveMedia ? "mb-14 bg-black/55 backdrop-blur-[1px]" : "pb-14"
+                    }`}
+                  >
                     <span className="font-medium">Gameplay (bottom 65%)</span>
-                    <span className="text-[9px] text-studio-500">Center-tracked action</span>
+                    <span className="text-[8.5px] text-studio-400">Scene-cut pan track</span>
                   </div>
                 </div>
               </>
             ) : layoutMode === "blurred" ? (
-              <div className="relative w-full h-full bg-studio-900 flex items-center justify-center p-2">
-                <div className="w-full aspect-video bg-studio-800 border border-studio-700 rounded flex items-center justify-center text-[11px] font-mono text-studio-200">
-                  16:9 Inset frame
+              <div className="relative w-full h-full bg-studio-900 flex items-center justify-center p-2 overflow-hidden">
+                {videoSrc && (
+                  <video
+                    ref={previewBgRef}
+                    src={videoSrc}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      e.currentTarget.currentTime = seekTimeSec;
+                    }}
+                    className="absolute inset-0 w-full h-full object-cover blur-lg scale-110 opacity-50"
+                  />
+                )}
+                <div className="relative z-10 w-full aspect-video bg-studio-800 border border-studio-700 rounded overflow-hidden flex items-center justify-center text-[11px] font-mono text-studio-200">
+                  {videoSrc ? (
+                    <video
+                      ref={previewMainRef}
+                      src={videoSrc}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      onLoadedMetadata={(e) => {
+                        e.currentTarget.currentTime = seekTimeSec;
+                      }}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span>16:9 Inset frame</span>
+                  )}
                 </div>
               </div>
             ) : (
-              <div className="relative w-full h-full bg-studio-900 flex items-center justify-center">
-                <div className="text-[11px] font-mono text-studio-300 flex flex-col items-center gap-0.5">
+              <div className="relative w-full h-full bg-studio-900 flex items-center justify-center overflow-hidden">
+                {videoSrc ? (
+                  <video
+                    ref={previewMainRef}
+                    src={videoSrc}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      e.currentTarget.currentTime = seekTimeSec;
+                    }}
+                    className="w-full h-full object-cover object-center"
+                  />
+                ) : activeCoverUrl ? (
+                  <img src={activeCoverUrl} alt="9:16 crop" className="w-full h-full object-cover" />
+                ) : null}
+                <div
+                  className={`relative z-10 text-[10.5px] font-mono text-studio-200 flex flex-col items-center gap-0.5 px-2.5 py-1 rounded ${
+                    hasLiveMedia ? "bg-black/55 backdrop-blur-[1px]" : ""
+                  }`}
+                >
                   <span className="font-medium">Pure 9:16 crop</span>
-                  <span className="text-[9px] text-studio-500">Centered 1080x1920</span>
+                  <span className="text-[9px] text-studio-400">Centered 1080x1920</span>
                 </div>
               </div>
             )}
 
-            {/* Dynamic Caption Bursts in Protected Safe Zone */}
+            {/* Dynamic Kinetic Caption Preview in Protected Safe Zone */}
             <div
               className={`absolute bottom-[24%] z-30 flex flex-col items-center pointer-events-none transition-all ${
                 safeZonePlatform !== "none" ? "left-2.5 right-[48px]" : "left-3 right-3"
               }`}
             >
-              <div className="text-center font-medium text-[10.5px] tracking-wide whitespace-nowrap">
-                {captionTheme === "vice_city_neon" && (
-                  <div className="bg-black/80 px-2.5 py-1 rounded text-studio-200 font-mono border border-studio-700">
-                    LOOK WHAT <span className="text-tally-amber font-bold">HAPPENS</span> NEXT
-                  </div>
-                )}
-                {captionTheme === "rockstar_bold" && (
-                  <div className="bg-black/85 px-2.5 py-1 rounded font-mono text-studio-100 font-bold border border-studio-600">
-                    LOOK WHAT <span className="text-tally-amber underline">HAPPENS</span> NEXT
-                  </div>
-                )}
-                {captionTheme === "clean_minimal" && (
-                  <div className="text-studio-200 bg-studio-950/85 px-2.5 py-1 rounded border border-studio-800">
-                    Look what <span className="text-studio-100 font-medium">happens</span> next
-                  </div>
+              <div
+                className={`px-2.5 py-1 rounded font-sans text-center tracking-wide shadow-md transition-all flex items-center gap-1.5 ${
+                  captionTheme === "vice_city_neon"
+                    ? "bg-black/85 font-bold text-white border border-white/15"
+                    : captionTheme === "rockstar_bold"
+                    ? "bg-black/90 font-extrabold text-white border border-studio-600"
+                    : "bg-studio-950/90 font-semibold text-white border border-studio-700"
+                } ${captionDensity === "slam_1" ? "text-[13px] py-1.5 px-3" : "text-[10.5px]"}`}
+              >
+                {captionDensity === "slam_1" ? (
+                  <span
+                    className={`inline-block font-black transition-transform duration-150 scale-110 ${accentTextClass} ${
+                      sampleWords[activeWordIdx].power ? "-rotate-2 text-tally-amber" : ""
+                    }`}
+                  >
+                    {sampleWords[activeWordIdx].word}
+                  </span>
+                ) : (
+                  sampleWords.map((item, idx) => {
+                    const isActive = idx === activeWordIdx;
+                    return (
+                      <span
+                        key={item.word}
+                        className={`inline-block transition-transform duration-150 ${
+                          isActive
+                            ? `scale-110 font-black ${item.power ? "-rotate-2 text-tally-amber" : accentTextClass}`
+                            : "text-white/95"
+                        }`}
+                      >
+                        {item.word}
+                      </span>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -293,6 +470,86 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
               Prevents captions & hooks from being obscured by UI buttons or title bars.
             </p>
           </div>
+          {/* Caption Language Selector (Hinglish vs Pure English) */}
+          <div className="bg-studio-950 border border-studio-800 p-3.5 rounded-lg shadow-sm">
+            <div className="text-xs font-mono text-studio-400 mb-2 flex items-center justify-between gap-2 font-medium">
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <Languages className="w-3.5 h-3.5 text-tally-amber" />
+                <span>Caption language</span>
+              </span>
+              <span className="text-[10px] font-mono text-studio-500 whitespace-nowrap">
+                {captionLanguage === "hinglish" ? "Roman Hindi (A-Z)" : "Pure English"}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onChangeCaptionLanguage?.("hinglish")}
+                className={`py-2 px-2 rounded-md text-[11px] font-mono border transition-all text-center btn-tactile whitespace-nowrap ${
+                  captionLanguage === "hinglish"
+                    ? "bg-studio-800 border-tally-amber text-tally-amber font-medium ring-1 ring-tally-amber/30 shadow-studio-card"
+                    : "bg-studio-900 border-studio-800 text-studio-400 hover:text-white"
+                }`}
+              >
+                Hinglish (Roman)
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeCaptionLanguage?.("english")}
+                className={`py-2 px-2 rounded-md text-[11px] font-mono border transition-all text-center btn-tactile whitespace-nowrap ${
+                  captionLanguage === "english"
+                    ? "bg-studio-800 border-tally-amber text-tally-amber font-medium ring-1 ring-tally-amber/30 shadow-studio-card"
+                    : "bg-studio-900 border-studio-800 text-studio-400 hover:text-white"
+                }`}
+              >
+                Pure English
+              </button>
+            </div>
+            <p className="text-[10px] font-mono text-studio-500 mt-2">
+              Hinglish writes spoken Hindi in English letters; Pure English translates cleanly.
+            </p>
+          </div>
+
+          {/* Kinetic Caption Density Selector (1-Word Slam vs 3-Word Opus) */}
+          <div className="bg-studio-950 border border-studio-800 p-3.5 rounded-lg shadow-sm">
+            <div className="text-xs font-mono text-studio-400 mb-2 flex items-center justify-between gap-2 font-medium">
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <Zap className="w-3.5 h-3.5 text-tally-amber" />
+                <span>Caption density</span>
+              </span>
+              <span className="text-[10px] font-mono text-studio-500 whitespace-nowrap">
+                {captionDensity === "slam_1" ? "1-Word Slam" : "3-Word Opus"}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onChangeCaptionDensity?.("slam_1")}
+                className={`py-2 px-2 rounded-md text-[11px] font-mono border transition-all text-center btn-tactile whitespace-nowrap ${
+                  captionDensity === "slam_1"
+                    ? "bg-studio-800 border-tally-amber text-tally-amber font-medium ring-1 ring-tally-amber/30 shadow-studio-card"
+                    : "bg-studio-900 border-studio-800 text-studio-400 hover:text-white"
+                }`}
+              >
+                1-Word Slam
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeCaptionDensity?.("opus_3")}
+                className={`py-2 px-2 rounded-md text-[11px] font-mono border transition-all text-center btn-tactile whitespace-nowrap ${
+                  captionDensity === "opus_3"
+                    ? "bg-studio-800 border-tally-amber text-tally-amber font-medium ring-1 ring-tally-amber/30 shadow-studio-card"
+                    : "bg-studio-900 border-studio-800 text-studio-400 hover:text-white"
+                }`}
+              >
+                3-Word Opus
+              </button>
+            </div>
+            <p className="text-[10px] font-mono text-studio-500 mt-2">
+              1-Word Slam hits rapid TikTok cadence; 3-Word Opus groups natural conversational bursts.
+            </p>
+          </div>
+
           {/* Caption Theme Switcher */}
           <div className="bg-studio-950 border border-studio-800 p-3.5 rounded-lg shadow-sm">
             <div className="text-xs font-mono text-studio-400 mb-2.5 flex items-center gap-1.5 font-medium">

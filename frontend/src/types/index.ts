@@ -47,13 +47,22 @@ export interface ClipCandidate {
 }
 
 export interface RenderSettings {
+  autopilot_pro_edit?: boolean;
   enable_demucs: boolean;
   enable_commentary: boolean;
   enable_easter_egg_zoom: boolean;
   enable_dead_air_cut: boolean;
   enable_dual_hook: boolean;
+  enable_auto_tracking?: boolean;
+  enable_micro_zooms?: boolean;
+  enable_audio_mastering?: boolean;
+  enable_retention_bar?: boolean;
+  enable_loop_bridge?: boolean;
+  enable_music_bed?: boolean;
   caption_theme: "vice_city_neon" | "rockstar_bold" | "clean_minimal";
-  layout_mode?: "split" | "pure_916" | "blurred";
+  caption_language?: "hinglish" | "english";
+  caption_density?: "slam_1" | "opus_3";
+  layout_mode?: "auto" | "split" | "pure_916" | "blurred";
   manual_gemini_mode: boolean;
   commentary_voice: string;
   custom_crop?: CropOverride | null;

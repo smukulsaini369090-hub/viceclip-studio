@@ -48,12 +48,21 @@ export default function StudioPage() {
   // Studio State
   const [url, setUrl] = useState("");
   const [settings, setSettings] = useState<RenderSettings>({
+    autopilot_pro_edit: true,
     enable_demucs: false,
     enable_commentary: false,
     enable_easter_egg_zoom: true,
     enable_dead_air_cut: true,
     enable_dual_hook: true,
+    enable_auto_tracking: true,
+    enable_micro_zooms: true,
+    enable_audio_mastering: true,
+    enable_retention_bar: true,
+    enable_loop_bridge: true,
+    enable_music_bed: false,
     caption_theme: "vice_city_neon",
+    caption_language: "hinglish",
+    caption_density: "opus_3",
     layout_mode: "split",
     manual_gemini_mode: false,
     commentary_voice: "en-US-GuyNeural",
@@ -389,10 +398,20 @@ export default function StudioPage() {
           <div className="lg:col-span-6 xl:col-span-6 space-y-6">
             <LayoutCaptionPlayground
               activeClip={activeClip}
+              videoSrc={videoSrc}
               captionTheme={settings.caption_theme}
+              captionLanguage={settings.caption_language || "hinglish"}
+              captionDensity={settings.caption_density || "opus_3"}
               layoutMode={settings.layout_mode || "split"}
+              showRetentionBar={settings.enable_retention_bar ?? true}
               onChangeTheme={(theme) =>
                 setSettings((prev) => ({ ...prev, caption_theme: theme }))
+              }
+              onChangeCaptionLanguage={(lang) =>
+                setSettings((prev) => ({ ...prev, caption_language: lang }))
+              }
+              onChangeCaptionDensity={(density) =>
+                setSettings((prev) => ({ ...prev, caption_density: density }))
               }
               onChangeLayoutMode={(mode) =>
                 setSettings((prev) => ({ ...prev, layout_mode: mode }))

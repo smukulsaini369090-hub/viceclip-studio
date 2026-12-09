@@ -129,6 +129,7 @@ class TranscriptSegment(BaseModel):
     start: float
     end: float
     confidence: float = Field(default=0.0, ge=0, le=1)
+    is_power: bool = Field(default=False, description="AI/NLP semantic hype/impact emphasis marker")
 
 
 class AudioSpike(BaseModel):
@@ -174,16 +175,34 @@ class TimestampedComment(BaseModel):
 class RenderSettings(BaseModel):
     """User-configurable per-job render settings."""
 
+    autopilot_pro_edit: bool = Field(
+        default=True,
+        description="Autonomous Pro Edit 1-click full post-production pipeline",
+    )
     enable_demucs: bool = Field(default=False, description="Strip copyrighted music")
     enable_commentary: bool = Field(default=False, description="Transformative commentary via edge-tts")
     enable_easter_egg_zoom: bool = Field(default=True, description="Auto-zoom Easter eggs")
-    enable_dead_air_cut: bool = Field(default=True, description="Cut silence > 0.4s")
+    enable_dead_air_cut: bool = Field(default=True, description="Cut silence > 0.35s")
     enable_dual_hook: bool = Field(default=True, description="A/B hook variant export")
+    enable_auto_tracking: bool = Field(default=True, description="Dynamic subject/saliency camera pan tracking")
+    enable_micro_zooms: bool = Field(default=True, description="Rhythmic pattern-interrupt micro-zooms & OLED pop")
+    enable_audio_mastering: bool = Field(default=True, description="-14 LUFS broadcast voice mastering & retention SFX")
+    enable_retention_bar: bool = Field(default=True, description="Dynamic top retention progress bar")
+    enable_loop_bridge: bool = Field(default=True, description="Seamless loop-bridge end crossfade")
+    enable_music_bed: bool = Field(default=False, description="Sidechain-ducked background synthwave music bed")
     caption_theme: str = Field(
         default="vice_city_neon",
         description="vice_city_neon | rockstar_bold | clean_minimal",
     )
-    layout_mode: Literal["split", "pure_916", "blurred"] = Field(
+    caption_language: Literal["hinglish", "english", "original"] = Field(
+        default="hinglish",
+        description="Rendered caption language: hinglish (Roman Hindi) | english (Pure English) | original",
+    )
+    caption_density: Literal["slam_1", "opus_3"] = Field(
+        default="opus_3",
+        description="Caption phrase pacing: slam_1 (1-word slam) | opus_3 (2-3 word Opus pop)",
+    )
+    layout_mode: Literal["auto", "split", "pure_916", "blurred"] = Field(
         default="split",
         description="9:16 vertical composition layout mode",
     )

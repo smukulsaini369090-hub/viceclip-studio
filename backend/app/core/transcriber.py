@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -30,6 +31,7 @@ async def transcribe_audio(
     model_size: Optional[str] = None,
     compute_type: Optional[str] = None,
     language: Optional[str] = None,
+    task: str = "transcribe",
 ) -> list[TranscriptSegment]:
     """
     Transcribe an audio file and return word-level segments.
@@ -81,6 +83,7 @@ async def transcribe_audio(
             compute_type,
             device,
             language,
+            task,
         )
 
     logger.info("Transcription complete: %d word segments", len(segments_out))
@@ -93,6 +96,7 @@ def _run_whisper_sync(
     compute_type: str,
     device: str,
     language: Optional[str],
+    task: str = "transcribe",
 ) -> list[TranscriptSegment]:
     """
     Synchronous whisper transcription — runs inside a thread executor
@@ -138,6 +142,7 @@ def _run_whisper_sync(
                 audio_path,
                 word_timestamps=True,
                 language=language,
+                task=task,
                 beam_size=2,
                 vad_filter=True,
                 vad_parameters=dict(
@@ -152,6 +157,7 @@ def _run_whisper_sync(
                 audio_path,
                 word_timestamps=True,
                 language=language,
+                task=task,
                 beam_size=2,
                 vad_filter=False,
             )
@@ -163,29 +169,47 @@ def _run_whisper_sync(
             info.language_probability,
         )
 
-        # ── Flatten to word-level segments ───────────────────────────────────
+        # ── Flatten & merge subword tokens into clean whole words ─────────────
         segments_out: list[TranscriptSegment] = []
 
         for segment in segments_list:
             if segment.words:
                 for word in segment.words:
+                    raw_tok = word.word or ""
+                    clean_tok = raw_tok.strip()
+                    if not clean_tok:
+                        continue
+                    w_start = round(word.start, 3)
+                    w_end = max(w_start + 0.04, round(word.end, 3))
+                    w_prob = round(word.probability, 4)
+
+                    starts_combining = unicodedata.category(clean_tok[0]) in ("Mn", "Mc")
+                    no_leading_space = bool(raw_tok) and not raw_tok[0].isspace()
+                    if segments_out and (starts_combining or no_leading_space):
+                        prev = segments_out[-1]
+                        prev.text = f"{prev.text}{clean_tok}"
+                        prev.end = max(prev.end, w_end)
+                        prev.confidence = round((prev.confidence + w_prob) / 2.0, 4)
+                    else:
+                        segments_out.append(
+                            TranscriptSegment(
+                                text=clean_tok,
+                                start=w_start,
+                                end=w_end,
+                                confidence=w_prob,
+                            )
+                        )
+            else:
+                seg_text = (segment.text or "").strip()
+                if seg_text:
                     segments_out.append(
                         TranscriptSegment(
-                            text=word.word.strip(),
-                            start=round(word.start, 3),
-                            end=round(word.end, 3),
-                            confidence=round(word.probability, 4),
+                            text=seg_text,
+                            start=round(segment.start, 3),
+                            end=max(round(segment.start, 3) + 0.05, round(segment.end, 3)),
+                            confidence=min(1.0, max(0.0, round(segment.avg_logprob, 4))) if segment.avg_logprob else 0.0,
                         )
                     )
-            else:
-                segments_out.append(
-                    TranscriptSegment(
-                        text=segment.text.strip(),
-                        start=round(segment.start, 3),
-                        end=round(segment.end, 3),
-                        confidence=round(segment.avg_logprob, 4) if segment.avg_logprob else 0.0,
-                    )
-                )
 
         return segments_out
 

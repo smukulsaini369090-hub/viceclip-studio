@@ -58,41 +58,229 @@ def extract_cover_thumbnail_sync(
     video_path: str,
     output_png_path: str,
     timestamp_sec: float = 1.5,
+    cover_title: str = "",
+    is_split_screen: bool = False,
 ) -> str:
-    """Extracts a sharp 1080x1920 cover image for YouTube Shorts."""
+    """Extracts a sharp 1080x1920 High-CTR cover image via Laplacian sharpness scoring + CTR badge."""
     settings = get_settings()
+    resolved_video = str(Path(video_path).resolve())
     out_file = Path(output_png_path).resolve()
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    safe_ts = max(0.1, float(timestamp_sec))
+    safe_ts = max(0.15, float(timestamp_sec))
 
-    cmd = [
-        settings.ffmpeg_path, "-y", "-loglevel", "error",
-        "-ss", f"{safe_ts:.3f}",
-        "-i", str(Path(video_path).resolve()),
-        "-frames:v", "1",
-        "-q:v", "2",
-        str(out_file),
-    ]
+    # Tier-2 upgrade: evaluate 5 candidate frames around timestamp_sec via OpenCV Laplacian variance
+    extracted_sharp = False
+    try:
+        import cv2
+        from PIL import Image
 
-    res = _run_cmd(cmd, timeout=30)
-    if res.returncode != 0 or not out_file.is_file():
-        logger.warning("Cover extraction failed: %s. Retrying at t=0.5s...", res.stderr)
-        cmd[3] = "0.500"
-        _run_cmd(cmd, timeout=30)
+        cap = cv2.VideoCapture(resolved_video)
+        if cap.isOpened():
+            fps = cap.get(cv2.CAP_PROP_FPS) or 60.0
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            dur = (total_frames / fps) if total_frames > 0 else max(safe_ts + 1.0, 3.0)
+            candidates_t = [
+                max(0.15, min(max(0.20, dur - 0.15), safe_ts + offset))
+                for offset in (-0.60, -0.30, 0.0, 0.30, 0.60)
+            ]
+            best_score = -1.0
+            best_frame = None
+            for ct in candidates_t:
+                cap.set(cv2.CAP_PROP_POS_MSEC, ct * 1000.0)
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    continue
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+                if sharpness > best_score:
+                    best_score = sharpness
+                    best_frame = frame
+            cap.release()
+            if best_frame is not None:
+                Image.fromarray(cv2.cvtColor(best_frame, cv2.COLOR_BGR2RGB)).save(out_file, format="PNG")
+                extracted_sharp = out_file.is_file()
+                logger.info("Laplacian sharpest cover selected (score=%.1f around %.2fs)", best_score, safe_ts)
+    except Exception as exc:
+        logger.debug("Laplacian cover scoring fallback to single-frame FFmpeg: %s", exc)
+
+    if not extracted_sharp:
+        cmd = [
+            settings.ffmpeg_path, "-y", "-loglevel", "error",
+            "-ss", f"{safe_ts:.3f}",
+            "-i", resolved_video,
+            "-frames:v", "1",
+            "-q:v", "2",
+            str(out_file),
+        ]
+
+        res = _run_cmd(cmd, timeout=30)
+        if res.returncode != 0 or not out_file.is_file():
+            logger.warning("Cover extraction failed: %s. Retrying at t=0.5s...", res.stderr)
+            cmd[3] = "0.500"
+            _run_cmd(cmd, timeout=30)
+
+    # Subtle high-contrast CTR cover title badge when title is supplied
+    if cover_title and cover_title.strip() and out_file.is_file():
+        try:
+            from PIL import Image, ImageDraw, ImageFont
+
+            img = Image.open(out_file).convert("RGBA")
+            overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+            draw = ImageDraw.Draw(overlay)
+            text = cover_title.strip().upper()[:54]
+            font = None
+            for font_path in ("C:/Windows/Fonts/ariblk.ttf", "C:/Windows/Fonts/impact.ttf", "C:/Windows/Fonts/segoeuib.ttf"):
+                if os.path.isfile(font_path):
+                    font = ImageFont.truetype(font_path, 48)
+                    break
+            if font is None:
+                font = ImageFont.load_default()
+
+            # Word-wrap cleanly across max 2 lines
+            words = text.split()
+            lines: list[str] = []
+            cur: list[str] = []
+            for w in words:
+                cand = " ".join(cur + [w])
+                if cur and len(cand) > 22 and len(lines) == 0:
+                    lines.append(" ".join(cur))
+                    cur = [w]
+                else:
+                    cur.append(w)
+            if cur:
+                lines.append(" ".join(cur))
+            wrapped = "\n".join(lines[:2])
+
+            bbox = draw.multiline_textbbox((0, 0), wrapped, font=font, align="center", spacing=10)
+            tw = bbox[2] - bbox[0]
+            th = bbox[3] - bbox[1]
+            cx = img.width // 2
+            top_y = (int(img.height * 0.35) - th // 2) if is_split_screen else 190
+            pad_x, pad_y = 36, 26
+            box_rect = [
+                max(28, cx - tw // 2 - pad_x),
+                top_y - pad_y,
+                min(img.width - 28, cx + tw // 2 + pad_x),
+                top_y + th + pad_y,
+            ]
+            draw.rounded_rectangle(box_rect, radius=20, fill=(11, 12, 14, 225), outline=(245, 158, 11, 245), width=4)
+            draw.multiline_text(
+                (cx - tw // 2 - bbox[0], top_y - bbox[1]),
+                wrapped,
+                font=font,
+                fill=(255, 234, 0, 255),
+                align="center",
+                spacing=10,
+            )
+            composited = Image.alpha_composite(img, overlay).convert("RGB")
+            composited.save(out_file, format="PNG")
+        except Exception as exc:
+            logger.debug("Cover title badge skipped: %s", exc)
 
     return str(out_file)
 
 
+def _build_pre_trim_stage(
+    relative_start_sec: float,
+    clip_duration_sec: float,
+    keep_intervals: Optional[list] = None,
+    crossfade_sec: float = 0.020,
+    target_fps: int = 60,
+) -> str:
+    """
+    Pre-trim [0:v] -> [v_trimmed] BEFORE dynamic framing so pan expressions start at t=0
+    and dead-air KeepIntervals concatenate without intermediate MP4 re-encodes.
+    """
+    dur = max(0.2, clip_duration_sec)
+    if keep_intervals and len(keep_intervals) > 1:
+        parts: list[str] = []
+        concat_inputs: list[str] = []
+        n = len(keep_intervals)
+        for idx, k in enumerate(keep_intervals):
+            k_start = float(getattr(k, "start", 0.0))
+            k_end = float(getattr(k, "end", k_start + 0.2))
+            v_end = max(k_start + 0.04, k_end - crossfade_sec) if idx < n - 1 else max(k_start + 0.04, k_end)
+            parts.append(f"[0:v]trim=start={k_start:.3f}:end={v_end:.3f},setpts=PTS-STARTPTS[kv{idx}]")
+            concat_inputs.append(f"[kv{idx}]")
+        parts.append(f"{''.join(concat_inputs)}concat=n={n}:v=1:a=0,fps={target_fps},setpts=PTS-STARTPTS[v_trimmed]")
+        return ";".join(parts)
+
+    if keep_intervals and len(keep_intervals) == 1:
+        k0 = keep_intervals[0]
+        s0 = float(getattr(k0, "start", relative_start_sec))
+        e0 = max(s0 + 0.2, float(getattr(k0, "end", s0 + dur)))
+        return f"[0:v]trim=start={s0:.3f}:end={e0:.3f},fps={target_fps},setpts=PTS-STARTPTS[v_trimmed]"
+
+    return f"[0:v]trim=start={relative_start_sec:.3f}:duration={dur:.3f},fps={target_fps},setpts=PTS-STARTPTS[v_trimmed]"
+
+
+def _build_video_fx_and_bar_stage(
+    framing_filter_str: str,
+    relative_start_sec: float,
+    clip_duration_sec: float,
+    post_fx_filter_str: str = "",
+    enable_retention_bar: bool = True,
+    target_fps: int = 60,
+    width: int = 1080,
+    keep_intervals: Optional[list] = None,
+) -> str:
+    """Assemble [0:v] pre-trim -> [v_trimmed] -> framing -> OLED/zoom FX -> retention bar -> `[v_pre_ass]`."""
+    dur = max(0.2, clip_duration_sec)
+    pre_trim = _build_pre_trim_stage(
+        relative_start_sec=relative_start_sec,
+        clip_duration_sec=dur,
+        keep_intervals=keep_intervals,
+        target_fps=target_fps,
+    )
+    normalized_framing = framing_filter_str.strip()
+    if "[0:v]" in normalized_framing:
+        normalized_framing = normalized_framing.replace("[0:v]", "[v_trimmed]")
+
+    has_fx = bool(post_fx_filter_str and post_fx_filter_str.strip() not in ("", "null"))
+    fx_chain = post_fx_filter_str.strip() if has_fx else "null"
+    core = f"{pre_trim};{normalized_framing};[framed_v]{fx_chain}"
+
+    if enable_retention_bar:
+        return (
+            f"{core}[v_fx];"
+            f"color=c=#F59E0B:s={width}x5:d={dur:.3f}:r={target_fps}[rbar];"
+            f"[v_fx][rbar]overlay=x='-W+(W*min(t,{dur:.3f})/{dur:.3f})':y=0:shortest=1[v_pre_ass]"
+        )
+    return f"{core}[v_pre_ass]"
+
+
+def _build_audio_trim_stage(
+    relative_start_sec: float,
+    clip_duration_sec: float,
+    enable_loop_bridge: bool = True,
+) -> str:
+    """Trim clip audio cleanly to 48kHz stereo with optional smooth loop-bridge fade tails."""
+    dur = max(0.2, clip_duration_sec)
+    fade_out_start = max(0.05, dur - 0.060)
+    fades = (
+        f",afade=t=in:st=0:d=0.020,afade=t=out:st={fade_out_start:.3f}:d=0.060"
+        if enable_loop_bridge
+        else ""
+    )
+    return (
+        f"atrim=start={relative_start_sec:.3f}:duration={dur:.3f},"
+        f"asetpts=PTS-STARTPTS,aresample=48000{fades}"
+    )
+
+
 def _build_encoder_args(encoder_name: str, target_fps: int) -> list[str]:
-    """Return consistent FFmpeg video encoder CLI flags."""
+    """Return consistent FFmpeg video encoder CLI flags capped cleanly for fast mobile delivery."""
     settings = get_settings()
     if encoder_name == "h264_nvenc":
+        cq_val = max(21, int(settings.nvenc_cq))
         return [
             "-c:v", "h264_nvenc",
             "-preset", settings.nvenc_preset,
             "-rc", "vbr",
-            "-cq", str(settings.nvenc_cq),
-            "-b:v", settings.nvenc_bitrate,
+            "-cq", str(cq_val),
+            "-b:v", "8M",
+            "-maxrate", "11M",
+            "-bufsize", "16M",
             "-pix_fmt", "yuv420p",
             "-r", str(target_fps),
         ]
@@ -103,6 +291,20 @@ def _build_encoder_args(encoder_name: str, target_fps: int) -> list[str]:
         "-pix_fmt", "yuv420p",
         "-r", str(target_fps),
     ]
+
+
+def _verify_mp4_decodable(mp4_path: Path, ffmpeg_bin: str) -> bool:
+    """Quick header + 0.5s frame decode sanity gate so malformed MP4 moov atoms never ship."""
+    if not mp4_path.is_file() or mp4_path.stat().st_size < 4096:
+        return False
+    res = _run_cmd(
+        [ffmpeg_bin, "-v", "error", "-i", str(mp4_path), "-t", "0.5", "-f", "null", "-"],
+        timeout=30,
+    )
+    if res.returncode != 0:
+        return False
+    err = res.stderr or ""
+    return "Invalid NAL" not in err and "moov atom not found" not in err
 
 
 def render_dual_hook_single_pass_sync(
@@ -117,10 +319,15 @@ def render_dual_hook_single_pass_sync(
     clip_duration_sec: float,
     encoder_name: str = "h264_nvenc",
     target_fps: int = 60,
+    post_fx_filter_str: str = "",
+    enable_retention_bar: bool = True,
+    enable_loop_bridge: bool = True,
+    keep_intervals: Optional[list] = None,
+    audio_rel_start_sec: Optional[float] = None,
 ) -> tuple[str, str, str]:
     """
     Encodes BOTH Dual-Hook Variant A and Variant B in a single FFmpeg pass,
-    decoding and framing the 1080p stream once before branching ASS banners.
+    pre-trimming and framing once before branching ASS banners.
     Falls back automatically to sequential render_short_sync if concurrent
     NVENC sessions fail on driver limits.
     """
@@ -131,18 +338,37 @@ def render_dual_hook_single_pass_sync(
     out_b = Path(output_b_mp4_path).resolve()
     out_a.parent.mkdir(parents=True, exist_ok=True)
     out_b.parent.mkdir(parents=True, exist_ok=True)
+    tmp_a = out_a.with_name(f"{out_a.stem}_tmp.mp4")
+    tmp_b = out_b.with_name(f"{out_b.stem}_tmp.mp4")
+    for stale in (tmp_a, tmp_b):
+        if stale.exists():
+            stale.unlink()
 
     safe_ass_a = settings.ffmpeg_ass_path(ass_a_path)
     safe_ass_b = settings.ffmpeg_ass_path(ass_b_path)
+    audio_start = relative_start_sec if audio_rel_start_sec is None else max(0.0, float(audio_rel_start_sec))
+
+    video_stage = _build_video_fx_and_bar_stage(
+        framing_filter_str=framing_filter_str,
+        relative_start_sec=relative_start_sec,
+        clip_duration_sec=clip_duration_sec,
+        post_fx_filter_str=post_fx_filter_str,
+        enable_retention_bar=enable_retention_bar,
+        target_fps=target_fps,
+        keep_intervals=keep_intervals,
+    )
+    audio_stage = _build_audio_trim_stage(
+        relative_start_sec=audio_start,
+        clip_duration_sec=clip_duration_sec,
+        enable_loop_bridge=enable_loop_bridge,
+    )
 
     filter_complex = (
-        f"{framing_filter_str};"
-        f"[framed_v]trim=start={relative_start_sec:.3f}:duration={clip_duration_sec:.3f},"
-        f"setpts=PTS-STARTPTS,split=2[v_a_in][v_b_in];"
+        f"{video_stage};"
+        f"[v_pre_ass]split=2[v_a_in][v_b_in];"
         f"[v_a_in]ass={safe_ass_a}[vout_a];"
         f"[v_b_in]ass={safe_ass_b}[vout_b];"
-        f"[1:a]atrim=start={relative_start_sec:.3f}:duration={clip_duration_sec:.3f},"
-        f"asetpts=PTS-STARTPTS,asplit=2[aout_a][aout_b]"
+        f"[1:a]{audio_stage},asplit=2[aout_a][aout_b]"
     )
 
     enc_args_a = _build_encoder_args(encoder_name, target_fps)
@@ -154,24 +380,36 @@ def render_dual_hook_single_pass_sync(
         "-i", str(Path(input_audio_path).resolve()),
         "-filter_complex", filter_complex,
         "-map", "[vout_a]", "-map", "[aout_a]",
+        "-map_metadata", "-1",
         *enc_args_a,
-        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-        str(out_a),
+        "-ac", "2", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        str(tmp_a),
         "-map", "[vout_b]", "-map", "[aout_b]",
+        "-map_metadata", "-1",
         *enc_args_b,
-        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-        str(out_b),
+        "-ac", "2", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        str(tmp_b),
     ]
 
     logger.info("Executing single-pass Dual-Hook encode (%s) -> %s + %s", encoder_name, out_a.name, out_b.name)
     res = _run_cmd(cmd, timeout=420)
-    if res.returncode == 0 and out_a.is_file() and out_b.is_file():
+    if (
+        res.returncode == 0
+        and _verify_mp4_decodable(tmp_a, ffmpeg_bin)
+        and _verify_mp4_decodable(tmp_b, ffmpeg_bin)
+    ):
+        os.replace(tmp_a, out_a)
+        os.replace(tmp_b, out_b)
         logger.info(
             "Single-pass Dual-Hook complete: %s (%.1f MB) + %s (%.1f MB)",
             out_a.name, out_a.stat().st_size / (1024 * 1024),
             out_b.name, out_b.stat().st_size / (1024 * 1024),
         )
         return str(out_a), str(out_b), encoder_name
+
+    for stale in (tmp_a, tmp_b):
+        if stale.exists():
+            stale.unlink()
 
     logger.warning(
         "Single-pass Dual-Hook encode fell back (%d): %s — using sequential export",
@@ -180,12 +418,14 @@ def render_dual_hook_single_pass_sync(
     path_a, actual_enc = render_short_sync(
         input_video_path, input_audio_path, ass_a_path, output_a_mp4_path,
         framing_filter_str, relative_start_sec, clip_duration_sec,
-        encoder_name, target_fps,
+        encoder_name, target_fps, post_fx_filter_str, enable_retention_bar, enable_loop_bridge,
+        keep_intervals, audio_start,
     )
     path_b, _ = render_short_sync(
         input_video_path, input_audio_path, ass_b_path, output_b_mp4_path,
         framing_filter_str, relative_start_sec, clip_duration_sec,
-        actual_enc, target_fps,
+        actual_enc, target_fps, post_fx_filter_str, enable_retention_bar, enable_loop_bridge,
+        keep_intervals, audio_start,
     )
     return path_a, path_b, actual_enc
 
@@ -200,9 +440,14 @@ def render_short_sync(
     clip_duration_sec: float,
     encoder_name: str = "h264_nvenc",
     target_fps: int = 60,
+    post_fx_filter_str: str = "",
+    enable_retention_bar: bool = True,
+    enable_loop_bridge: bool = True,
+    keep_intervals: Optional[list] = None,
+    audio_rel_start_sec: Optional[float] = None,
 ) -> tuple[str, str]:
     """
-    Renders a single 1080x1920 @ 60fps MP4 using FFmpeg.
+    Renders a single 1080x1920 @ 60fps MP4 using FFmpeg with metadata wash (-map_metadata -1).
     Returns: (output_path, actual_encoder_used)
     """
     settings = get_settings()
@@ -210,23 +455,28 @@ def render_short_sync(
 
     out_file = Path(output_mp4_path).resolve()
     out_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_file = out_file.with_name(f"{out_file.stem}_tmp.mp4")
+    if tmp_file.exists():
+        tmp_file.unlink()
 
-    # Windows-safe path escaping for ASS subtitles filter:
-    # Example: 'C\:/Users/mukul/Downloads/ViceClip-Studio/...'
     safe_ass_arg = settings.ffmpeg_ass_path(ass_subtitles_path)
+    audio_start = relative_start_sec if audio_rel_start_sec is None else max(0.0, float(audio_rel_start_sec))
 
-    # Composite video filter chain:
-    # [0:v] Framing Layout -> [framed_v] -> Trim relative pre-roll -> Burn ASS subtitles -> [vout]
-    # Note: relative_start_sec cuts off the 1.5s pre-roll cleanly on an exact frame!
-    filter_complex = (
-        f"{framing_filter_str};"
-        f"[framed_v]trim=start={relative_start_sec:.3f}:duration={clip_duration_sec:.3f},"
-        f"setpts=PTS-STARTPTS,"
-        f"ass={safe_ass_arg}[vout]"
+    video_stage = _build_video_fx_and_bar_stage(
+        framing_filter_str=framing_filter_str,
+        relative_start_sec=relative_start_sec,
+        clip_duration_sec=clip_duration_sec,
+        post_fx_filter_str=post_fx_filter_str,
+        enable_retention_bar=enable_retention_bar,
+        target_fps=target_fps,
+        keep_intervals=keep_intervals,
     )
-
-    # Audio filter chain: trim audio to exact clip bounds
-    audio_filter = f"atrim=start={relative_start_sec:.3f}:duration={clip_duration_sec:.3f},asetpts=PTS-STARTPTS"
+    filter_complex = f"{video_stage};[v_pre_ass]ass={safe_ass_arg}[vout]"
+    audio_filter = _build_audio_trim_stage(
+        relative_start_sec=audio_start,
+        clip_duration_sec=clip_duration_sec,
+        enable_loop_bridge=enable_loop_bridge,
+    )
 
     # Configure video encoder flags using shared builder
     actual_encoder = encoder_name
@@ -239,18 +489,22 @@ def render_short_sync(
         "-filter_complex", filter_complex,
         "-map", "[vout]",
         "-map", "1:a",
+        "-map_metadata", "-1",
         "-af", audio_filter,
         *encoder_args,
+        "-ac", "2", "-ar", "48000",
         "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
-        str(out_file),
+        str(tmp_file),
     ]
 
     logger.info("Executing GPU encode (%s) -> %s", actual_encoder, out_file.name)
     res = _run_cmd(cmd, timeout=360)
 
-    # Automatic fallback to libx264 if NVENC fails
-    if res.returncode != 0:
+    # Automatic fallback to libx264 if NVENC fails or emits corrupt MP4
+    if res.returncode != 0 or not _verify_mp4_decodable(tmp_file, ffmpeg_bin):
+        if tmp_file.exists():
+            tmp_file.unlink()
         if actual_encoder == "h264_nvenc":
             logger.warning("h264_nvenc failed (%d): %s. Falling back to CPU libx264...", res.returncode, res.stderr)
             actual_encoder = "libx264"
@@ -261,19 +515,24 @@ def render_short_sync(
                 "-filter_complex", filter_complex,
                 "-map", "[vout]",
                 "-map", "1:a",
+                "-map_metadata", "-1",
                 "-af", audio_filter,
                 "-c:v", "libx264", "-preset", "fast", "-crf", "20",
                 "-pix_fmt", "yuv420p", "-r", str(target_fps),
+                "-ac", "2", "-ar", "48000",
                 "-c:a", "aac", "-b:a", "192k",
                 "-movflags", "+faststart",
-                str(out_file),
+                str(tmp_file),
             ]
             res_fb = _run_cmd(cmd_fallback, timeout=480)
-            if res_fb.returncode != 0:
+            if res_fb.returncode != 0 or not _verify_mp4_decodable(tmp_file, ffmpeg_bin):
+                if tmp_file.exists():
+                    tmp_file.unlink()
                 raise RuntimeError(f"FFmpeg render failed with both NVENC and libx264: {res_fb.stderr}")
         else:
             raise RuntimeError(f"FFmpeg render failed: {res.stderr}")
 
+    os.replace(tmp_file, out_file)
     logger.info("Render complete: %s (%.1f MB, encoder=%s)", out_file.name, out_file.stat().st_size / (1024 * 1024), actual_encoder)
     return str(out_file), actual_encoder
 
@@ -292,10 +551,18 @@ async def export_clip_with_dual_hook(
     caption_theme: str = "vice_city_neon",
     enable_dual_hook: bool = True,
     best_cover_sec: float = 1.5,
+    post_fx_filter_str: str = "",
+    enable_retention_bar: bool = True,
+    enable_loop_bridge: bool = True,
+    cover_title: str = "",
+    is_split_screen: bool = False,
+    keep_intervals: Optional[list] = None,
+    audio_rel_start_sec: Optional[float] = None,
+    words_per_phrase: int = 3,
 ) -> RenderOutput:
     """
     Renders Variant A, optional Variant B (for Dual-Hook A/B testing),
-    and the high-contrast Shorts cover thumbnail PNG.
+    and the High-CTR Shorts cover thumbnail PNG.
     """
     settings = get_settings()
     mgr = get_vram_manager()
@@ -313,6 +580,8 @@ async def export_clip_with_dual_hook(
         output_ass_path=str(out_dir / f"{clip_id}_subs_a.ass"),
         top_banner_text=top_banner_text_a,
         theme_name=caption_theme,
+        words_per_phrase=words_per_phrase,
+        is_split_screen=is_split_screen,
     )
 
     ass_b: Optional[str] = None
@@ -322,6 +591,8 @@ async def export_clip_with_dual_hook(
             output_ass_path=str(out_dir / f"{clip_id}_subs_b.ass"),
             top_banner_text=top_banner_text_b,
             theme_name=caption_theme,
+            words_per_phrase=words_per_phrase,
+            is_split_screen=is_split_screen,
         )
 
     encoder_choice = settings.encoder  # h264_nvenc if supported, else libx264
@@ -345,6 +616,11 @@ async def export_clip_with_dual_hook(
                 clip_duration_sec,
                 encoder_choice,
                 settings.target_fps,
+                post_fx_filter_str,
+                enable_retention_bar,
+                enable_loop_bridge,
+                keep_intervals,
+                audio_rel_start_sec,
             )
         else:
             _, final_encoder = await loop.run_in_executor(
@@ -359,9 +635,14 @@ async def export_clip_with_dual_hook(
                 clip_duration_sec,
                 encoder_choice,
                 settings.target_fps,
+                post_fx_filter_str,
+                enable_retention_bar,
+                enable_loop_bridge,
+                keep_intervals,
+                audio_rel_start_sec,
             )
 
-        # Extract Cover PNG from Variant A with safe timestamp bounds
+        # Extract Cover PNG from Variant A with safe timestamp bounds + CTR headline badge
         safe_cover_ts = max(0.1, min(best_cover_sec, max(0.2, clip_duration_sec - 0.3)))
         await loop.run_in_executor(
             None,
@@ -369,6 +650,8 @@ async def export_clip_with_dual_hook(
             variant_a_mp4,
             cover_png,
             safe_cover_ts,
+            cover_title or top_banner_text_a,
+            is_split_screen,
         )
 
         flush_gpu_memory()

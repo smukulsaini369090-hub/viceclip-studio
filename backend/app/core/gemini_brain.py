@@ -293,8 +293,10 @@ async def run_viral_brain_api(
         for candidate in (
             model,
             settings.gemini_fast_model,
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3.6-flash",
         ):
             if candidate and candidate not in models_to_try:
                 models_to_try.append(candidate)

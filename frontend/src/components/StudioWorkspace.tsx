@@ -14,6 +14,13 @@ import {
   Sparkles,
   Loader2,
   AlertCircle,
+  Languages,
+  Wand2,
+  ScanFace,
+  Volume2,
+  Repeat,
+  Activity,
+  Music,
 } from "lucide-react";
 import { RenderSettings } from "@/types";
 import { parseManualGemini } from "@/lib/api";
@@ -129,6 +136,132 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
           Pipeline modes:
         </span>
 
+        {/* Master Autopilot Pro Edit Toggle */}
+        <button
+          type="button"
+          onClick={() =>
+            setSettings((prev) => {
+              const nextVal = !(prev.autopilot_pro_edit ?? true);
+              return {
+                ...prev,
+                autopilot_pro_edit: nextVal,
+                enable_auto_tracking: nextVal,
+                enable_micro_zooms: nextVal,
+                enable_audio_mastering: nextVal,
+                enable_retention_bar: nextVal,
+                enable_loop_bridge: nextVal,
+                enable_dead_air_cut: nextVal ? true : prev.enable_dead_air_cut,
+                enable_easter_egg_zoom: nextVal ? true : prev.enable_easter_egg_zoom,
+              };
+            })
+          }
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 font-medium ${
+            settings.autopilot_pro_edit ?? true
+              ? "bg-tally-emerald/15 border-tally-emerald/60 text-tally-emerald shadow-studio-card"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-200"
+          }`}
+          title="Master 1-Click Autonomous Pro Edit: enables tracking, micro-zooms, -14 LUFS mastering, retention bar & loop bridge"
+        >
+          <Wand2 className="w-3 h-3 shrink-0" />
+          <span>Autopilot Pro Edit</span>
+        </button>
+
+        {/* Auto-Tracking */}
+        <button
+          type="button"
+          onClick={() => toggleSetting("enable_auto_tracking")}
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
+            settings.enable_auto_tracking ?? true
+              ? "bg-studio-700 border-studio-400 text-studio-100"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-300"
+          }`}
+          title="Dynamic subject/action camera pan tracking across sampled frames"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${settings.enable_auto_tracking ?? true ? "bg-tally-amber" : "bg-transparent"}`} />
+          <ScanFace className="w-3 h-3 text-studio-400" />
+          <span>Auto-Track</span>
+        </button>
+
+        {/* Pattern-Interrupt Micro-Zooms */}
+        <button
+          type="button"
+          onClick={() => toggleSetting("enable_micro_zooms")}
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
+            settings.enable_micro_zooms ?? true
+              ? "bg-studio-700 border-studio-400 text-studio-100"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-300"
+          }`}
+          title="Rhythmic pattern-interrupt micro-zooms + OLED contrast & sharpness polish"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${settings.enable_micro_zooms ?? true ? "bg-tally-amber" : "bg-transparent"}`} />
+          <ZoomIn className="w-3 h-3 text-studio-400" />
+          <span>Micro-Zooms</span>
+        </button>
+
+        {/* Broadcast -14 LUFS Audio Master */}
+        <button
+          type="button"
+          onClick={() => toggleSetting("enable_audio_mastering")}
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
+            settings.enable_audio_mastering ?? true
+              ? "bg-studio-700 border-studio-400 text-studio-100"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-300"
+          }`}
+          title="2-pass -14 LUFS EBU R128 broadcast mastering, voice EQ, compression & SFX cues"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${settings.enable_audio_mastering ?? true ? "bg-tally-amber" : "bg-transparent"}`} />
+          <Volume2 className="w-3 h-3 text-studio-400" />
+          <span>-14 LUFS Master</span>
+        </button>
+
+        {/* Retention Bar */}
+        <button
+          type="button"
+          onClick={() => toggleSetting("enable_retention_bar")}
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
+            settings.enable_retention_bar ?? true
+              ? "bg-studio-700 border-studio-400 text-studio-100"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-300"
+          }`}
+          title="Sleek 5px amber retention progress bar along top edge"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${settings.enable_retention_bar ?? true ? "bg-tally-amber" : "bg-transparent"}`} />
+          <Activity className="w-3 h-3 text-studio-400" />
+          <span>Retention Bar</span>
+        </button>
+
+        {/* Loop Bridge */}
+        <button
+          type="button"
+          onClick={() => toggleSetting("enable_loop_bridge")}
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
+            settings.enable_loop_bridge ?? true
+              ? "bg-studio-700 border-studio-400 text-studio-100"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-300"
+          }`}
+          title="Tight dead-air cuts (0.35s) + seamless loop-bridge audio crossfade"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${settings.enable_loop_bridge ?? true ? "bg-tally-amber" : "bg-transparent"}`} />
+          <Repeat className="w-3 h-3 text-studio-400" />
+          <span>Loop-Bridge</span>
+        </button>
+
+        {/* Standalone Ducked Synthwave Music Bed */}
+        <button
+          type="button"
+          onClick={() => toggleSetting("enable_music_bed")}
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
+            settings.enable_music_bed
+              ? "bg-studio-700 border-studio-400 text-studio-100"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-300"
+          }`}
+          title="Sidechain-ducked background synthwave music bed (works independently without heavy Demucs)"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${settings.enable_music_bed ? "bg-tally-amber" : "bg-transparent"}`} />
+          <Music className="w-3 h-3 text-studio-400" />
+          <span>Music Bed</span>
+        </button>
+
         {/* Demucs */}
         <button
           onClick={() => toggleSetting("enable_demucs")}
@@ -202,6 +335,25 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
           <span className={`w-1.5 h-1.5 rounded-full ${settings.enable_dual_hook ? "bg-tally-amber" : "bg-transparent"}`} />
           <Split className="w-3 h-3 text-studio-400" />
           <span>Dual-Hook A/B</span>
+        </button>
+
+        {/* Caption Language Quick Switcher */}
+        <button
+          type="button"
+          onClick={() =>
+            setSettings((prev) => ({
+              ...prev,
+              caption_language: (prev.caption_language || "hinglish") === "hinglish" ? "english" : "hinglish",
+            }))
+          }
+          className="px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 bg-studio-700 border-tally-amber/50 text-studio-100 hover:border-tally-amber"
+          title="Switch rendered captions between Hinglish (Roman Hindi) and Pure English"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-tally-amber" />
+          <Languages className="w-3 h-3 text-tally-amber" />
+          <span>
+            Captions: {(settings.caption_language || "hinglish") === "hinglish" ? "Hinglish" : "Pure English"}
+          </span>
         </button>
 
         {/* Manual Web Mode Toggle */}

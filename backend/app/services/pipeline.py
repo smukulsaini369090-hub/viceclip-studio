@@ -20,20 +20,33 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Callable, Coroutine, Optional
 
 from app.config import get_settings
 from app.core.audio_shield import mix_soundtrack_and_sfx, process_copyright_shield
+from app.core.caption_linguist import convert_clip_text_and_banners
 from app.core.commentary_engine import generate_transformative_commentary
-from app.core.dead_air import process_dead_air_synced
+from app.core.dead_air import (
+    KeepInterval,
+    process_dead_air_clip_synced,
+    remap_timestamps_to_keep_intervals,
+)
 from app.core.framing_engine import analyze_framing
 from app.core.gemini_brain import get_manual_prompt, run_viral_brain_api
 from app.core.nvenc_renderer import export_clip_with_dual_hook
 from app.core.signal_analyzer import analyse_signals
 from app.core.slicer import slice_clip_sync
 from app.core.transcriber import transcribe_audio
-from app.core.vision_zoom import detect_easter_egg_coordinates
+from app.core.vision_zoom import (
+    ZoomTarget,
+    build_post_production_video_fx_filter,
+    detect_easter_egg_coordinates,
+    extract_keyframe_sync,
+)
 from app.core.vram_manager import get_vram_manager
 from app.core.yt_extractor import extract_video, normalize_video_id
 from app.db.database import (
@@ -61,6 +74,33 @@ from app.db.models import (
 logger = logging.getLogger("viceclip.pipeline")
 
 TelemetryCallback = Optional[Callable[[dict], Coroutine[None, None, None]]]
+
+
+def _extract_audio_window_sync(
+    input_audio_path: str,
+    output_audio_path: str,
+    start_sec: float,
+    duration_sec: float,
+) -> str:
+    """Trim source audio slice strictly to clip window `[0 .. duration_sec]` at 48kHz stereo."""
+    cfg = get_settings()
+    out_file = Path(output_audio_path).resolve()
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    win_flags = 0x08000000 if sys.platform == "win32" else 0
+    cmd = [
+        cfg.ffmpeg_path, "-y", "-loglevel", "error",
+        "-ss", f"{max(0.0, start_sec):.3f}",
+        "-t", f"{max(0.2, duration_sec):.3f}",
+        "-i", str(Path(input_audio_path).resolve()),
+        "-vn", "-ac", "2", "-ar", "48000",
+        "-c:a", "aac", "-b:a", "192k",
+        str(out_file),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, creationflags=win_flags)
+    if res.returncode == 0 and out_file.is_file() and out_file.stat().st_size > 0:
+        return str(out_file)
+    logger.warning("Audio window extraction fallback (%s)", res.stderr)
+    return str(input_audio_path)
 
 
 async def _emit(telemetry_cb: TelemetryCallback, stage: str, label: str, progress: float, msg: str, **kwargs) -> None:
@@ -368,146 +408,301 @@ async def run_render_pipeline(
         for s in clip_segments
     ]
 
-    # 2. Stage A: Copyright Shield (Demucs) + SFX
-    if opts.enable_demucs:
-        await _emit(telemetry_cb, "demucs_gpu", "Demucs Stem Separation", 25.0, "Isolating speech/SFX and muting copyrighted radio stems...")
-        clean_speech = await process_copyright_shield(current_audio, str(clip_out_dir))
-        mixed_audio = str(clip_out_dir / f"{clip_id}_shielded.m4a")
-        mix_soundtrack_and_sfx(
-            primary_audio_path=clean_speech,
-            output_mixed_path=mixed_audio,
-            target_duration_sec=slice_data.total_slice_duration_sec,
-            enable_music_bed=True,
-            add_hook_whoosh=True,
-            add_bass_impact=True,
+    # Compute clip-relative energy peaks for dynamic zooms, SFX cues, and CTR cover frame
+    raw_audio_spikes = json.loads(cached.get("audio_spikes_json", "[]") or "[]")
+    raw_visual_spikes = json.loads(cached.get("visual_spikes_json", "[]") or "[]")
+    rel_spikes = sorted(
+        round(float(sp.get("timestamp_sec", 0)) - start_sec, 2)
+        for sp in (raw_audio_spikes + raw_visual_spikes)
+        if start_sec + 1.0 <= float(sp.get("timestamp_sec", 0)) <= end_sec - 0.8
+    )
+    climax_rel_sec: Optional[float] = None
+    best_visual_spike: Optional[float] = None
+    mid_cand = [s for s in rel_spikes if 3.5 <= s <= max(4.0, current_duration - 1.0)]
+    if mid_cand:
+        climax_rel_sec = mid_cand[len(mid_cand) // 2]
+    vis_in_clip = [
+        round(float(sp.get("timestamp_sec", 0)) - start_sec, 2)
+        for sp in raw_visual_spikes
+        if start_sec + 0.5 <= float(sp.get("timestamp_sec", 0)) <= end_sec - 0.5
+    ]
+    if vis_in_clip:
+        best_visual_spike = vis_in_clip[0]
+
+    use_autopilot = bool(opts.autopilot_pro_edit)
+    enable_tracking = use_autopilot or opts.enable_auto_tracking
+    enable_zooms = use_autopilot or opts.enable_micro_zooms
+    enable_mastering = use_autopilot or opts.enable_audio_mastering
+    enable_ret_bar = use_autopilot or opts.enable_retention_bar
+    enable_loop_tail = use_autopilot or opts.enable_loop_bridge
+    if not opts.enable_auto_tracking:
+        enable_tracking = False
+    if not opts.enable_micro_zooms:
+        enable_zooms = False
+    if not opts.enable_audio_mastering:
+        enable_mastering = False
+    if not opts.enable_retention_bar:
+        enable_ret_bar = False
+    if not opts.enable_loop_bridge:
+        enable_loop_tail = False
+
+    try:
+        loop = asyncio.get_running_loop()
+
+        # 2. Stage A (First): Click-Free Dead-Air Silence Trim & Timestamp Remap on Clean Dialogue
+        keep_intervals: list[KeepInterval] = [
+            KeepInterval(
+                start=slice_data.relative_start_sec,
+                end=min(slice_data.total_slice_duration_sec, slice_data.relative_start_sec + current_duration),
+            )
+        ]
+        jump_cut_seams_rel: list[float] = []
+        audio_trimmed = False
+
+        if opts.enable_dead_air_cut:
+            await _emit(telemetry_cb, "dead_air", "Auto Dead-Air Trimmer", 20.0, "Detecting silences for click-free acrossfade trim & caption/spike resync...")
+            cut_a, new_dur, keep_intervals, synced_segments, jump_cut_seams_rel, audio_trimmed = await process_dead_air_clip_synced(
+                input_audio=current_audio,
+                output_dir=str(clip_out_dir),
+                clip_id=clip_id,
+                total_slice_duration=slice_data.total_slice_duration_sec,
+                clip_offset_sec=slice_data.relative_start_sec,
+                clip_duration_sec=current_duration,
+                segments=rel_segments,
+                min_silence_duration=0.35 if enable_loop_tail else 0.40,
+                crossfade_sec=0.020,
+            )
+            current_audio = cut_a
+            current_duration = new_dur
+            rel_segments = synced_segments
+
+            if audio_trimmed and keep_intervals:
+                rel_spikes = remap_timestamps_to_keep_intervals(
+                    rel_spikes, keep_intervals, clip_offset_sec=slice_data.relative_start_sec, crossfade_sec=0.020
+                )
+                if climax_rel_sec is not None:
+                    c_remapped = remap_timestamps_to_keep_intervals(
+                        [climax_rel_sec], keep_intervals, clip_offset_sec=slice_data.relative_start_sec, crossfade_sec=0.020
+                    )
+                    climax_rel_sec = c_remapped[0] if c_remapped else None
+                if best_visual_spike is not None:
+                    v_remapped = remap_timestamps_to_keep_intervals(
+                        [best_visual_spike], keep_intervals, clip_offset_sec=slice_data.relative_start_sec, crossfade_sec=0.020
+                    )
+                    best_visual_spike = v_remapped[0] if v_remapped else None
+
+        # Normalize clip audio window strictly to t=0..current_duration so Commentary, SFX & Music align cleanly
+        if not audio_trimmed:
+            active_audio_path = str(clip_out_dir / f"{clip_id}_active_audio.m4a")
+            extracted_audio = await loop.run_in_executor(
+                None,
+                _extract_audio_window_sync,
+                current_audio,
+                active_audio_path,
+                slice_data.relative_start_sec,
+                current_duration,
+            )
+            if extracted_audio == active_audio_path:
+                current_audio = active_audio_path
+                audio_rel_start = 0.0
+            else:
+                audio_rel_start = slice_data.relative_start_sec
+        else:
+            audio_rel_start = 0.0
+
+        # 3. Stage B: Optional Demucs Copyright Stem Separation
+        if opts.enable_demucs:
+            await _emit(telemetry_cb, "demucs_gpu", "Demucs Stem Separation", 34.0, "Isolating clean vocal/SFX stems and stripping copyrighted music...")
+            current_audio = await process_copyright_shield(current_audio, str(clip_out_dir))
+
+        # 4. Stage C: Transformative Commentary Voiceover (before unified -14 LUFS mastering)
+        if opts.enable_commentary:
+            await _emit(telemetry_cb, "commentary_tts", "Transformative Commentary", 46.0, "Synthesizing AI breakdown commentary via edge-tts...")
+            full_clip_text = " ".join(s.text for s in rel_segments) or " ".join(s.text for s in clip_segments)
+            commentary = await generate_transformative_commentary(
+                clip_title=target_clip.get("title_hook", ""),
+                clip_transcript=full_clip_text,
+                clip_duration_sec=current_duration,
+                video_title=cached.get("title", ""),
+                gameplay_audio_path=current_audio,
+                output_dir=str(clip_out_dir),
+                clip_id=clip_id,
+                voice=opts.commentary_voice,
+            )
+            current_audio = commentary.mixed_audio_path
+            if commentary.segments:
+                rel_segments = commentary.segments
+
+        # 5. Stage D: Unified Broadcast Mastering (-14 LUFS) + Standalone Sidechain Music Bed + Jump-Cut Pops
+        want_music_bed = bool(getattr(opts, "enable_music_bed", False))
+        await _emit(
+            telemetry_cb,
+            "audio_mastering",
+            "Mastering Audio (-14 LUFS)",
+            58.0,
+            "Applying voice EQ, sidechain SFX/music mix & 2-pass -14 LUFS broadcast mastering...",
         )
-        current_audio = mixed_audio
-    else:
-        # Subtle SFX layering directly on original audio
         mixed_audio = str(clip_out_dir / f"{clip_id}_sfx_mixed.m4a")
-        mix_soundtrack_and_sfx(
-            primary_audio_path=current_audio,
-            output_mixed_path=mixed_audio,
-            target_duration_sec=slice_data.total_slice_duration_sec,
-            enable_music_bed=False,
-            add_hook_whoosh=True,
-            add_bass_impact=True,
+        current_audio = await loop.run_in_executor(
+            None,
+            mix_soundtrack_and_sfx,
+            current_audio,
+            mixed_audio,
+            current_duration,
+            want_music_bed,
+            None,
+            0.14,
+            True,
+            True,
+            climax_rel_sec,
+            jump_cut_seams_rel,
+            enable_mastering,
+            bool(opts.enable_demucs or opts.enable_commentary),
         )
-        current_audio = mixed_audio
 
-    # 3. Stage D: Transformative Commentary Voiceover (edge-tts)
-    if opts.enable_commentary:
-        await _emit(telemetry_cb, "commentary_tts", "Transformative Commentary", 45.0, "Synthesizing AI breakdown commentary via edge-tts...")
-        full_clip_text = " ".join(s.text for s in clip_segments)
-        commentary = await generate_transformative_commentary(
-            clip_title=target_clip.get("title_hook", ""),
-            clip_transcript=full_clip_text,
+        # 6. Stage E: Smart Dynamic Subject & Scene-Cut Framing ([v_trimmed] pre-trim + Corner Webcam Clamp)
+        await _emit(telemetry_cb, "subject_tracking", "Tracking Subject & Framing", 72.0, "Tracking faces & scene cuts with corner-safe 9:16 virtual camera motion...")
+        allow_split = opts.layout_mode in ("split", "auto")
+        use_blur = opts.layout_mode == "blurred"
+        framing = await analyze_framing(
+            video_path=slice_data.video_path,
+            custom_crop=custom_crop,
+            allow_split_screen=allow_split,
+            use_blurred_backdrop=use_blur,
+            enable_auto_tracking=enable_tracking,
+            clip_offset_sec=slice_data.relative_start_sec,
             clip_duration_sec=current_duration,
-            video_title=cached.get("title", ""),
-            gameplay_audio_path=current_audio,
-            output_dir=str(clip_out_dir),
-            clip_id=clip_id,
-            voice=opts.commentary_voice,
+            keep_intervals=keep_intervals,
+            input_label="v_trimmed",
+            add_split_divider=True,
         )
-        current_audio = commentary.mixed_audio_path
-        if commentary.segments:
-            rel_segments = commentary.segments
 
-    # 4. Stage E: Synced Dead-Air Silence Removal (remaps word timestamps cleanly)
-    if opts.enable_dead_air_cut:
-        await _emit(telemetry_cb, "dead_air", "Auto Dead-Air Trimmer", 60.0, "Removing pauses >0.4s and resyncing word captions...")
-        cut_v, cut_a, new_dur, new_rel_start, synced_segments = await process_dead_air_synced(
-            input_video=current_video,
-            input_audio=current_audio,
-            output_dir=str(clip_out_dir),
+        # 7. Stage F: Pattern-Interrupt Micro-Zooms + Vision Cascade + 0.12s OLED Impact Flash
+        vision_zoom_target: Optional[ZoomTarget] = None
+        needs_zoom = bool(target_clip.get("needs_easter_egg_zoom", 0)) and opts.enable_easter_egg_zoom
+        if needs_zoom:
+            await _emit(telemetry_cb, "vision_zoom", "Easter-Egg & Micro-Zooms", 82.0, "Detecting focal coordinates for dynamic zoom keyframes...")
+            egg_desc = target_clip.get("easter_egg_description", "Notable screen detail")
+            kf_path = str(clip_out_dir / f"{clip_id}_keyframe.png")
+            try:
+                first_k = keep_intervals[0]
+                kf_ts = min(max(first_k.start + 0.3, first_k.end - 0.25), first_k.start + 1.8)
+                extract_keyframe_sync(slice_data.video_path, kf_ts, kf_path)
+                vision_zoom_target = await detect_easter_egg_coordinates(kf_path, egg_desc, zoom_start_sec=1.5)
+            except Exception as exc:
+                logger.warning("Easter egg coordinate detection skipped: %s", exc)
+
+        impact_flashes = sorted(
+            set((jump_cut_seams_rel or []) + ([round(climax_rel_sec, 2)] if climax_rel_sec is not None else []))
+        )
+        post_fx_filter = build_post_production_video_fx_filter(
+            clip_duration_sec=current_duration,
+            enable_micro_zooms=enable_zooms,
+            zoom_target=vision_zoom_target,
+            spike_times_rel=rel_spikes,
+            enable_oled_pop=use_autopilot,
+            impact_flash_times=impact_flashes,
+        )
+
+        # 8. Stage G: Bilingual Hook Banners, Cover Title & Kinetic Captions + AI [POWER] Flair
+        banner_a = str(target_clip.get("banner_text_a") or target_clip.get("top_banner_text_a") or "")
+        banner_b = str(target_clip.get("banner_text_b") or target_clip.get("top_banner_text_b") or "")
+        cover_title = str(target_clip.get("title_hook", "") or banner_a)
+
+        caption_lang = getattr(opts, "caption_language", "hinglish") or "hinglish"
+        if caption_lang != "original" and (rel_segments or banner_a or banner_b or cover_title):
+            await _emit(
+                telemetry_cb,
+                "kinetic_captions",
+                "Syncing Kinetic Captions",
+                88.0,
+                f"Formatting viral kinetic captions & hooks ({caption_lang.title()})...",
+            )
+            rel_segments, banner_a, banner_b, cover_title = await convert_clip_text_and_banners(
+                segments=rel_segments,
+                language_mode=caption_lang,
+                clip_title=str(target_clip.get("title_hook", "")),
+                banner_a=banner_a,
+                banner_b=banner_b,
+                cover_title=cover_title,
+                audio_path=current_audio,
+                clip_offset_sec=audio_rel_start,
+                clip_duration_sec=current_duration,
+            )
+
+        await _emit(telemetry_cb, "nvenc_render", "NVENC GPU Rendering", 92.0, "Encoding single-pass 1080x1920 MP4 via h264_nvenc...")
+
+        upload_kit_data = json.loads(target_clip.get("upload_kit_json", "{}"))
+        best_cover_time = upload_kit_data.get("best_cover_timestamp_sec", best_visual_spike or 1.5)
+        words_per_phrase = 1 if getattr(opts, "caption_density", "opus_3") == "slam_1" else 3
+
+        render_result = await export_clip_with_dual_hook(
             clip_id=clip_id,
-            total_slice_duration=slice_data.total_slice_duration_sec,
-            clip_offset_sec=current_rel_start,
+            input_video_path=slice_data.video_path,
+            input_audio_path=current_audio,
+            framing_filter_str=framing.ffmpeg_filter,
+            relative_start_sec=slice_data.relative_start_sec,
             clip_duration_sec=current_duration,
             segments=rel_segments,
-            min_silence_duration=0.40,
+            output_dir=str(clip_out_dir),
+            top_banner_text_a=banner_a,
+            top_banner_text_b=banner_b,
+            caption_theme=opts.caption_theme,
+            enable_dual_hook=opts.enable_dual_hook,
+            best_cover_sec=best_cover_time,
+            post_fx_filter_str=post_fx_filter,
+            enable_retention_bar=enable_ret_bar,
+            enable_loop_bridge=enable_loop_tail,
+            cover_title=cover_title,
+            is_split_screen=framing.is_split_screen,
+            keep_intervals=keep_intervals,
+            audio_rel_start_sec=audio_rel_start,
+            words_per_phrase=words_per_phrase,
         )
-        current_video = cut_v
-        current_audio = cut_a
-        current_duration = new_dur
-        current_rel_start = new_rel_start
-        rel_segments = synced_segments
 
-    # 5. Stage B: Smart Gaming Framing (MediaPipe)
-    await _emit(telemetry_cb, "mediapipe_gpu", "Smart Gaming Framing", 75.0, "Computing Facecam/Gameplay 9:16 layout split...")
-    allow_split = opts.layout_mode == "split"
-    use_blur = opts.layout_mode == "blurred"
-    framing = await analyze_framing(
-        video_path=current_video,
-        custom_crop=custom_crop,
-        allow_split_screen=allow_split,
-        use_blurred_backdrop=use_blur,
-    )
+        # Update database
+        await clips_update_status(
+            clip_db_id=clip_db_id,
+            status="completed",
+            output_a=render_result.variant_a_path,
+            output_b=render_result.variant_b_path or "",
+            cover=render_result.cover_image_path,
+        )
 
-    # 6. Stage C: God-Mode Easter-Egg Auto-Zoom
-    needs_zoom = bool(target_clip.get("needs_easter_egg_zoom", 0)) and opts.enable_easter_egg_zoom
-    if needs_zoom:
-        await _emit(telemetry_cb, "vision_zoom", "Easter-Egg Auto-Zoom", 85.0, "Detecting Easter egg coordinates with Gemini Vision...")
-        egg_desc = target_clip.get("easter_egg_description", "GTA 6 hidden detail")
-        # Extract sample keyframe at relative midpoint
-        from app.core.vision_zoom import extract_keyframe_sync
-        kf_path = str(clip_out_dir / f"{clip_id}_keyframe.png")
+        await _emit(telemetry_cb, "complete", "Clip Exported Successfully", 100.0, f"Render finished: {Path(render_result.variant_a_path).name}")
+
+        media_urls = build_clip_media_urls(
+            video_id,
+            render_result.variant_a_path,
+            render_result.variant_b_path or "",
+            render_result.cover_image_path,
+        )
+
+        return {
+            "clip_id": clip_id,
+            "status": "completed",
+            "variant_a_path": render_result.variant_a_path,
+            "variant_b_path": render_result.variant_b_path,
+            "cover_image_path": render_result.cover_image_path,
+            "duration_sec": render_result.duration_sec,
+            "encoder_used": render_result.encoder_used,
+            **media_urls,
+        }
+    finally:
+        # Automatic SSD hygiene: clean intermediate files for this clip, keep only final deliverables
+        keep_names = {
+            f"{clip_id}_variant_A.mp4",
+            f"{clip_id}_variant_B.mp4",
+            f"{clip_id}_cover.png",
+        }
         try:
-            extract_keyframe_sync(current_video, current_rel_start + 2.0, kf_path)
-            await detect_easter_egg_coordinates(kf_path, egg_desc, zoom_start_sec=1.5)
-        except Exception as exc:
-            logger.warning("Easter egg coordinate detection skipped: %s", exc)
-
-    # 7. Stage E: NVENC GPU Render & Dual-Hook A/B Export
-    await _emit(telemetry_cb, "nvenc_render", "NVENC GPU 60fps Render", 90.0, "Encoding 1080x1920 MP4 via h264_nvenc with animated ASS subtitles...")
-
-    banner_a = target_clip.get("banner_text_a") or target_clip.get("top_banner_text_a") or ""
-    banner_b = target_clip.get("banner_text_b") or target_clip.get("top_banner_text_b") or ""
-
-    upload_kit_data = json.loads(target_clip.get("upload_kit_json", "{}"))
-    best_cover_time = upload_kit_data.get("best_cover_timestamp_sec", 1.5)
-
-    render_result = await export_clip_with_dual_hook(
-        clip_id=clip_id,
-        input_video_path=current_video,
-        input_audio_path=current_audio,
-        framing_filter_str=framing.ffmpeg_filter,
-        relative_start_sec=current_rel_start,
-        clip_duration_sec=current_duration,
-        segments=rel_segments,
-        output_dir=str(clip_out_dir),
-        top_banner_text_a=banner_a,
-        top_banner_text_b=banner_b,
-        caption_theme=opts.caption_theme,
-        enable_dual_hook=opts.enable_dual_hook,
-        best_cover_sec=best_cover_time,
-    )
-
-    # Update database
-    await clips_update_status(
-        clip_db_id=clip_db_id,
-        status="completed",
-        output_a=render_result.variant_a_path,
-        output_b=render_result.variant_b_path or "",
-        cover=render_result.cover_image_path,
-    )
-
-    await _emit(telemetry_cb, "complete", "Clip Exported Successfully", 100.0, f"Render finished: {Path(render_result.variant_a_path).name}")
-
-    media_urls = build_clip_media_urls(
-        video_id,
-        render_result.variant_a_path,
-        render_result.variant_b_path or "",
-        render_result.cover_image_path,
-    )
-
-    return {
-        "clip_id": clip_id,
-        "status": "completed",
-        "variant_a_path": render_result.variant_a_path,
-        "variant_b_path": render_result.variant_b_path,
-        "cover_image_path": render_result.cover_image_path,
-        "duration_sec": render_result.duration_sec,
-        "encoder_used": render_result.encoder_used,
-        **media_urls,
-    }
+            for item in clip_out_dir.iterdir():
+                if item.is_file() and item.name.startswith(f"{clip_id}_") and item.name not in keep_names:
+                    try:
+                        item.unlink()
+                    except OSError:
+                        pass
+                elif item.is_dir() and item.name == "htdemucs":
+                    shutil.rmtree(item, ignore_errors=True)
+        except OSError:
+            pass

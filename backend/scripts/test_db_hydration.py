@@ -125,7 +125,7 @@ class TestDbHydrationAndContracts(unittest.IsolatedAsyncioTestCase):
             gameplay_box=BoundingBox(x=0.0, y=0.0, w=1.0, h=1.0),
             use_blurred_backdrop=True,
         )
-        self.assertIn("scale=1080:-2[fg]", blur_filter)
+        self.assertIn("scale=1080:-2,setsar=1[fg]", blur_filter)
 
 
 if __name__ == "__main__":

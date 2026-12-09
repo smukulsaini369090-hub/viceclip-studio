@@ -137,18 +137,20 @@ def remap_segments_to_keep_intervals(
     segments: list[TranscriptSegment],
     keep_intervals: list[KeepInterval],
     clip_offset_sec: float = 0.0,
+    crossfade_sec: float = 0.0,
 ) -> list[TranscriptSegment]:
     """
     Remaps pre-cut relative transcript timestamps (0.0 at clip start = clip_offset_sec)
-    to match stitched dead-air-removed output timing so subtitles stay locked to speech.
+    to match stitched dead-air-removed output timing (including optional acrossfade overlap).
     """
     if not segments or not keep_intervals:
         return segments
 
     remapped: list[TranscriptSegment] = []
     out_cursor = 0.0
+    last_idx = len(keep_intervals) - 1
 
-    for k in keep_intervals:
+    for idx, k in enumerate(keep_intervals):
         rel_k_start = k.start - clip_offset_sec
         rel_k_end = k.end - clip_offset_sec
         k_dur = max(0.0, rel_k_end - rel_k_start)
@@ -156,7 +158,6 @@ def remap_segments_to_keep_intervals(
             continue
 
         for seg in segments:
-            # Match words whose midpoint or overlap falls inside this kept speech span
             mid = (seg.start + seg.end) * 0.5
             if (rel_k_start - 0.05) <= mid <= (rel_k_end + 0.05):
                 local_start = max(0.0, seg.start - rel_k_start)
@@ -167,12 +168,43 @@ def remap_segments_to_keep_intervals(
                         start=round(out_cursor + local_start, 3),
                         end=round(out_cursor + local_end, 3),
                         confidence=seg.confidence,
+                        is_power=seg.is_power,
                     )
                 )
 
-        out_cursor += k_dur
+        advance = max(0.0, k_dur - (crossfade_sec if idx < last_idx else 0.0))
+        out_cursor += advance
 
     return remapped or segments
+
+
+def remap_timestamps_to_keep_intervals(
+    timestamps: list[float],
+    keep_intervals: list[KeepInterval],
+    clip_offset_sec: float = 0.0,
+    crossfade_sec: float = 0.020,
+) -> list[float]:
+    """Map clip-relative event timestamps (e.g., audio/visual spikes) onto cut timeline."""
+    if not timestamps or not keep_intervals:
+        return timestamps
+
+    mapped: list[float] = []
+    out_cursor = 0.0
+    last_idx = len(keep_intervals) - 1
+
+    for idx, k in enumerate(keep_intervals):
+        rel_k_start = k.start - clip_offset_sec
+        rel_k_end = k.end - clip_offset_sec
+        k_dur = max(0.0, rel_k_end - rel_k_start)
+        if k_dur <= 0.0:
+            continue
+        for t in timestamps:
+            if (rel_k_start - 0.25) <= t <= (rel_k_end + 0.25):
+                local_t = max(0.0, min(k_dur, t - rel_k_start))
+                mapped.append(round(out_cursor + local_t, 2))
+        out_cursor += max(0.0, k_dur - (crossfade_sec if idx < last_idx else 0.0))
+
+    return sorted(set(mapped))
 
 
 def cut_dead_air_sync(
@@ -358,3 +390,141 @@ async def process_dead_air_synced(
         synced_segments = segments
 
     return cut_v, cut_a, new_dur, new_rel_start, synced_segments
+
+
+def _coalesce_keep_intervals_for_cap(
+    keep: list[KeepInterval],
+    max_intervals: int = 8,
+) -> list[KeepInterval]:
+    """Ensure filtergraph stays compact by merging the shortest silent gaps if > max_intervals."""
+    merged = list(keep)
+    while len(merged) > max_intervals:
+        # Find adjacent pair with smallest silence gap between them
+        best_i = 0
+        best_gap = float("inf")
+        for i in range(len(merged) - 1):
+            gap = merged[i + 1].start - merged[i].end
+            if gap < best_gap:
+                best_gap = gap
+                best_i = i
+        merged[best_i : best_i + 2] = [KeepInterval(start=merged[best_i].start, end=merged[best_i + 1].end)]
+    return merged
+
+
+async def process_dead_air_clip_synced(
+    input_audio: str,
+    output_dir: str,
+    clip_id: str,
+    total_slice_duration: float,
+    clip_offset_sec: float,
+    clip_duration_sec: float,
+    segments: list[TranscriptSegment],
+    min_silence_duration: float = 0.35,
+    crossfade_sec: float = 0.020,
+) -> tuple[str, float, list[KeepInterval], list[TranscriptSegment], list[float], bool]:
+    """
+    Click-free audio dead-air trim using FFmpeg `acrossfade=d=0.020:c1=tri:c2=tri`
+    without rendering an intermediate cut MP4 (video keep trims run in single-pass NVENC).
+
+    Returns:
+      (audio_path, new_duration_sec, keep_intervals, remapped_segments, top_jump_cut_times_rel, audio_already_trimmed_to_clip)
+    """
+    settings = get_settings()
+    ffmpeg_bin = settings.ffmpeg_path
+    out_dir = Path(output_dir)
+    out_a = str((out_dir / f"{clip_id}_deadair_audio.m4a").resolve())
+
+    window_end = min(total_slice_duration, clip_offset_sec + clip_duration_sec)
+    window_dur = max(0.5, window_end - clip_offset_sec)
+
+    loop = asyncio.get_running_loop()
+
+    def _run_audio_splice() -> tuple[str, float, list[KeepInterval], list[float], bool]:
+        silence = detect_silence_sync(input_audio, min_silence_duration=min_silence_duration)
+        keep_raw = calculate_keep_intervals(
+            total_duration=window_end,
+            silence_intervals=silence,
+            window_start=clip_offset_sec,
+        )
+        # Filter micro segments smaller than 3*crossfade to prevent acrossfade underflow
+        keep = [k for k in keep_raw if (k.end - k.start) > (crossfade_sec * 4.0)]
+        if not keep:
+            keep = [KeepInterval(start=clip_offset_sec, end=window_end)]
+        keep = _coalesce_keep_intervals_for_cap(keep, max_intervals=8)
+
+        covers_full = (
+            len(keep) == 1
+            and abs(keep[0].start - clip_offset_sec) <= 0.15
+            and abs(keep[0].end - window_end) <= 0.15
+        )
+        if covers_full:
+            logger.info("No dead-air cuts needed in [%.2fs..%.2fs] — bypassing intermediate cut", clip_offset_sec, window_end)
+            return input_audio, window_dur, keep, [], False
+
+        filter_parts: list[str] = []
+        for idx, k in enumerate(keep):
+            filter_parts.append(
+                f"[0:a]atrim=start={k.start:.3f}:end={k.end:.3f},asetpts=PTS-STARTPTS,aresample=48000[ka{idx}]"
+            )
+
+        if len(keep) == 1:
+            filter_parts.append("[ka0]acopy[aout]")
+            out_label = "[aout]"
+        else:
+            cur_label = "[ka0]"
+            for idx in range(1, len(keep)):
+                nxt_label = f"[ka{idx}]"
+                out_lbl = "[aout]" if idx == len(keep) - 1 else f"[amix{idx}]"
+                filter_parts.append(
+                    f"{cur_label}{nxt_label}acrossfade=d={crossfade_sec:.3f}:c1=tri:c2=tri{out_lbl}"
+                )
+                cur_label = out_lbl
+            out_label = "[aout]"
+
+        cmd = [
+            ffmpeg_bin, "-y", "-loglevel", "error",
+            "-i", str(Path(input_audio).resolve()),
+            "-filter_complex", ";".join(filter_parts),
+            "-map", out_label,
+            "-ac", "2", "-ar", "48000",
+            "-c:a", "aac", "-b:a", "192k",
+            out_a,
+        ]
+        res = _run_cmd(cmd, timeout=90)
+        if res.returncode != 0 or not Path(out_a).is_file():
+            logger.warning("Audio acrossfade splice failed (%s) — keeping uncut clip", res.stderr)
+            full_keep = [KeepInterval(start=clip_offset_sec, end=window_end)]
+            return input_audio, window_dur, full_keep, [], False
+
+        new_dur = sum(k.end - k.start for k in keep) - max(0, len(keep) - 1) * crossfade_sec
+        # Record cut seam times weighted by removed silence duration (pick top 3 largest cuts for SFX pops)
+        seam_candidates: list[tuple[float, float]] = []
+        cursor = 0.0
+        for idx in range(len(keep) - 1):
+            seg_len = keep[idx].end - keep[idx].start
+            seam_t = max(0.2, cursor + seg_len - crossfade_sec)
+            removed_dur = max(0.0, keep[idx + 1].start - keep[idx].end)
+            seam_candidates.append((removed_dur, round(seam_t, 3)))
+            cursor += max(0.0, seg_len - crossfade_sec)
+
+        seam_candidates.sort(key=lambda x: x[0], reverse=True)
+        top_seams = sorted(t for (_, t) in seam_candidates[:3] if t < max(0.3, new_dur - 0.3))
+        logger.info(
+            "Click-free acrossfade dead-air splice: %d kept spans, saved %.2fs (new dur=%.2fs, %d pop seams)",
+            len(keep), max(0.0, window_dur - new_dur), new_dur, len(top_seams),
+        )
+        return out_a, max(0.5, new_dur), keep, top_seams, True
+
+    audio_out, new_dur, keep, pop_seams, audio_trimmed = await loop.run_in_executor(None, _run_audio_splice)
+
+    if audio_trimmed and segments:
+        synced_segments = remap_segments_to_keep_intervals(
+            segments=segments,
+            keep_intervals=keep,
+            clip_offset_sec=clip_offset_sec,
+            crossfade_sec=crossfade_sec,
+        )
+    else:
+        synced_segments = segments
+
+    return audio_out, new_dur, keep, synced_segments, pop_seams, audio_trimmed

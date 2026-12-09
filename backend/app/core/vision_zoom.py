@@ -114,36 +114,51 @@ async def detect_easter_egg_coordinates(
     loop = asyncio.get_running_loop()
 
     def _call_vision_sync() -> ZoomTarget:
-        try:
-            from google import genai
-            from PIL import Image
+        from google import genai
+        from google.genai import types
+        from PIL import Image
 
-            client = genai.Client(api_key=settings.gemini_api_key)
-            img = Image.open(image_path)
+        client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=types.HttpOptions(timeout=12_000),
+        )
+        candidate_models: list[str] = []
+        for m in (
+            settings.gemini_fast_model,
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-3.6-flash",
+        ):
+            if m and m not in candidate_models:
+                candidate_models.append(m)
 
-            response = client.models.generate_content(
-                model=settings.gemini_fast_model,
-                contents=[prompt, img],
-            )
-
-            raw_text = getattr(response, "text", None)
-            text = raw_text if isinstance(raw_text, str) else ""
-            match = re.search(r"\{.*?\}", text, re.DOTALL)
-            if match:
-                data = json.loads(match.group(0))
-                x = max(0.0, min(0.8, float(data.get("x", 0.35))))
-                y = max(0.0, min(0.8, float(data.get("y", 0.35))))
-                w = max(0.1, min(0.6, float(data.get("w", 0.30))))
-                h = max(0.1, min(0.6, float(data.get("h", 0.30))))
-
-                logger.info("Gemini Vision detected Easter-egg coordinates: x=%.2f, y=%.2f, w=%.2f, h=%.2f", x, y, w, h)
-                return ZoomTarget(
-                    x=x, y=y, w=w, h=h,
-                    description=easter_egg_description,
-                    zoom_start_sec=zoom_start_sec,
+        img = Image.open(image_path)
+        for model_name in candidate_models:
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=[prompt, img],
+                    config=types.GenerateContentConfig(temperature=0.2, max_output_tokens=256),
                 )
-        except Exception as exc:
-            logger.warning("Gemini Vision coordinate detection failed: %s. Using default coordinates.", exc)
+                raw_text = getattr(response, "text", None)
+                text = raw_text if isinstance(raw_text, str) else ""
+                match = re.search(r"\{.*?\}", text, re.DOTALL)
+                if match:
+                    data = json.loads(match.group(0))
+                    x = max(0.0, min(0.8, float(data.get("x", 0.35))))
+                    y = max(0.0, min(0.8, float(data.get("y", 0.35))))
+                    w = max(0.1, min(0.6, float(data.get("w", 0.30))))
+                    h = max(0.1, min(0.6, float(data.get("h", 0.30))))
+
+                    logger.info("Gemini Vision (%s) detected Easter-egg coordinates: x=%.2f, y=%.2f, w=%.2f, h=%.2f", model_name, x, y, w, h)
+                    return ZoomTarget(
+                        x=x, y=y, w=w, h=h,
+                        description=easter_egg_description,
+                        zoom_start_sec=zoom_start_sec,
+                    )
+            except Exception as exc:
+                logger.warning("Gemini Vision failed on %s (%s): failing over", model_name, str(exc)[:120])
 
         return fallback
 
@@ -181,3 +196,80 @@ def build_zoompan_filter(
     )
 
     return filter_expr
+
+
+def build_post_production_video_fx_filter(
+    clip_duration_sec: float,
+    enable_micro_zooms: bool = True,
+    zoom_target: Optional[ZoomTarget] = None,
+    spike_times_rel: Optional[list[float]] = None,
+    enable_oled_pop: bool = True,
+    impact_flash_times: Optional[list[float]] = None,
+    width: int = 1080,
+    height: int = 1920,
+) -> str:
+    """
+    Build a high-speed GPU-friendly FFmpeg post-production filter chain applied after
+    pre-trimmed framing:
+      1. Mobile OLED visual polish + 0.12s opening/climax impact brightness flash.
+      2. Smooth pattern-interrupt micro-zoom pulses (`1.00 -> 1.07`) every ~4.5s
+         synced to peak energy beats + optional 1.24x Easter-Egg Vision zoom callout,
+         preserving native 60fps PTS cleanly via `scale(..., eval=frame) + crop=1080:1920`.
+    """
+    dur = max(1.0, clip_duration_sec)
+    parts: list[str] = []
+
+    if enable_oled_pop:
+        flash_terms: list[str] = []
+        valid_flashes = [0.04]
+        for ft in (impact_flash_times or []):
+            if 1.0 <= ft <= max(1.2, dur - 0.5):
+                valid_flashes.append(ft)
+        for ft in valid_flashes[:2]:
+            flash_terms.append(f"(0.100*if(gt(t,{ft:.2f})*lt(t,{ft + 0.12:.2f}),1-(t-{ft:.2f})/0.12,0))")
+        bright_expr = "0.01+" + "+".join(flash_terms)
+        parts.append(
+            f"eq=contrast=1.04:saturation=1.10:brightness='{bright_expr}':eval=frame,unsharp=5:5:0.45:5:5:0.0"
+        )
+
+    pulse_terms: list[str] = []
+
+    if enable_micro_zooms:
+        pulses: list[tuple[float, float, float]] = [(0.05, 0.90, 0.06)]  # opening hook punch
+        # Anchor up to 3 evenly spaced rhythmic pattern-interrupt pulses inside the clip
+        for t_anchor in (4.8, 10.5, 16.5, 22.5):
+            if t_anchor + 1.2 < dur:
+                # Snap to nearest spike within +-1.2s if provided
+                chosen = t_anchor
+                if spike_times_rel:
+                    near = [s for s in spike_times_rel if abs(s - t_anchor) <= 1.5]
+                    if near:
+                        chosen = max(1.2, min(dur - 1.2, near[0]))
+                pulses.append((chosen, 1.35, 0.065))
+
+        for (t0, p_dur, amp) in pulses[:4]:
+            t1 = min(dur, t0 + p_dur)
+            pulse_terms.append(
+                f"({amp:.3f}*if(gt(t,{t0:.2f})*lt(t,{t1:.2f}),sin(PI*(t-{t0:.2f})/{p_dur:.2f}),0))"
+            )
+
+    cx = 0.5
+    cy = 0.5
+    if zoom_target is not None:
+        z0 = max(0.3, min(dur - 1.0, zoom_target.zoom_start_sec))
+        z_dur = min(zoom_target.zoom_duration_sec, max(1.0, dur - z0))
+        z1 = z0 + z_dur
+        pulse_terms.append(
+            f"(0.220*if(gt(t,{z0:.2f})*lt(t,{z1:.2f}),sin(PI*(t-{z0:.2f})/{z_dur:.2f}),0))"
+        )
+        cx = max(0.25, min(0.75, zoom_target.x + zoom_target.w * 0.5))
+        cy = max(0.25, min(0.75, zoom_target.y + zoom_target.h * 0.5))
+
+    if pulse_terms:
+        zoom_expr = "1.0+" + "+".join(pulse_terms)
+        parts.append(
+            f"scale=w='trunc(iw*({zoom_expr})/2)*2':h='trunc(ih*({zoom_expr})/2)*2':eval=frame,"
+            f"crop={width}:{height}:'max(0,min(iw-{width},iw*{cx:.3f}-{width // 2}))':'max(0,min(ih-{height},ih*{cy:.3f}-{height // 2}))'"
+        )
+
+    return ",".join(parts) if parts else "null"

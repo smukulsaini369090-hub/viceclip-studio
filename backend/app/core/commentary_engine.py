@@ -176,11 +176,12 @@ async def generate_transformative_commentary(
                 video_title=video_title,
             )
         except Exception as exc:
-            logger.warning("Gemini commentary generation failed: %s. Using emergency script template.", exc)
+            logger.warning("Gemini commentary generation failed: %s. Using context-aware fallback script.", exc)
+            safe_clip = (clip_title or "Watch what happens right here").strip()
+            safe_video = (video_title or "this highlight").strip()
             script_text = (
-                f"Check out this insane GTA 6 moment! Notice how the RAGE 9 engine handles "
-                f"the physics and lighting right here. Most people completely missed this detail, "
-                f"so pay close attention to what happens next!"
+                f"{safe_clip}! Notice the detail inside {safe_video} right here — "
+                f"most viewers completely miss this moment before the big payoff!"
             )
 
     voice_audio = str(out_dir / f"{clip_id}_commentary_voice.wav")
