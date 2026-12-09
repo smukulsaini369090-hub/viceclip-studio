@@ -9,3 +9,7 @@
   - Gate: Python `compileall` on `deploy/modal_app.py` + Docker/Compose YAML syntax validation.
 - [x] Task D: Universal 1-click PC installers & portable packager — upgrade `setup.bat`, `setup.ps1`, `start.bat` (winget auto-install, CPU-laptop `.env` fallback, Next.js build, desktop shortcut), create `setup.sh`, `start.sh`, `scripts/build_portable.ps1`, update `.gitattributes` LF rules & `README.md`
   - Gate: PowerShell parser syntax check (`PSParser`) on `.ps1`, POSIX `sh -n` / clean LF validation on `.sh`, plus full backend + frontend test/smoke/API verification suite.
+- [x] Task E: Native Windows 1-click `.exe` installer & launcher (`installer/generate_icon.py`, `installer/ViceClipLauncher.cs`, `installer/ViceClipSetup.cs`, `scripts/build_windows_exe.ps1`, `.github/workflows/release-installer.yml`)
+  - Gate: Build `dist/ViceClipStudio.exe` + `dist/ViceClip-Studio-Setup.exe` via `.NET 4.x csc.exe`, verify `--version` & `--extract-only` round-trip extraction integrity into clean temp directory without admin rights or orphaned processes.
+- [x] Task F: Harden `setup.ps1` (`WindowsApps` stub filter + exit code checks) & wire **`Download Windows App (.exe)`** CTAs in UI & docs (`frontend/src/app/page.tsx`, `frontend/src/components/SettingsModal.tsx`, `README.md`, `DEPLOY.md`)
+  - Gate: `tsc --noEmit`, `npm --prefix frontend run build`, Playwright/browser `390px` + `1440px` visual check, UTF-8 zero-BOM & `gitleaks` check.

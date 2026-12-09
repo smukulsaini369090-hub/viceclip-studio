@@ -1,0 +1,519 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace ViceClipSetup
+{
+    public class SetupForm : Form
+    {
+        private readonly TextBox _dirBox;
+        private readonly Button _browseBtn;
+        private readonly CheckBox _shortcutChk;
+        private readonly CheckBox _launchChk;
+        private readonly ProgressBar _progressBar;
+        private readonly Label _stageLabel;
+        private readonly TextBox _logBox;
+        private readonly Button _installBtn;
+        private readonly Button _closeBtn;
+
+        private volatile bool _isRunning = false;
+
+        private static readonly Color BgDark = Color.FromArgb(9, 9, 11);
+        private static readonly Color CardBg = Color.FromArgb(24, 24, 27);
+        private static readonly Color BorderCol = Color.FromArgb(63, 63, 70);
+        private static readonly Color Amber = Color.FromArgb(245, 158, 11);
+        private static readonly Color Emerald = Color.FromArgb(16, 185, 129);
+        private static readonly Color TextMain = Color.FromArgb(250, 250, 250);
+        private static readonly Color TextMuted = Color.FromArgb(161, 161, 170);
+
+        public SetupForm()
+        {
+            this.Text = "ViceClip Studio Setup — 1-Click Installer";
+            this.Size = new Size(700, 520);
+            this.MinimumSize = new Size(640, 480);
+            this.StartPosition = FormStartPosition.CenterScreen;
+            this.BackColor = BgDark;
+            this.ForeColor = TextMain;
+            this.Font = new Font("Segoe UI", 9.5f);
+
+            try { this.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            Label title = new Label();
+            title.Text = "VICECLIP STUDIO — 1-CLICK WINDOWS INSTALLER";
+            title.Font = new Font("Segoe UI Semibold", 13f);
+            title.ForeColor = Amber;
+            title.Location = new Point(22, 16);
+            title.AutoSize = true;
+            this.Controls.Add(title);
+
+            Label sub = new Label();
+            sub.Text = "Zero-prerequisite setup: auto-configures Python 3.12, Node.js, FFmpeg, GPU/CPU AI pipeline & production UI.";
+            sub.Font = new Font("Segoe UI", 9f);
+            sub.ForeColor = TextMuted;
+            sub.Location = new Point(22, 44);
+            sub.Size = new Size(640, 20);
+            this.Controls.Add(sub);
+
+            Label dirLbl = new Label();
+            dirLbl.Text = "Install Location (no admin privileges required):";
+            dirLbl.Font = new Font("Consolas", 8.5f);
+            dirLbl.ForeColor = TextMain;
+            dirLbl.Location = new Point(22, 78);
+            dirLbl.AutoSize = true;
+            this.Controls.Add(dirLbl);
+
+            string defaultDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ViceClip-Studio"
+            );
+
+            _dirBox = new TextBox();
+            _dirBox.Text = defaultDir;
+            _dirBox.BackColor = CardBg;
+            _dirBox.ForeColor = TextMain;
+            _dirBox.BorderStyle = BorderStyle.FixedSingle;
+            _dirBox.Font = new Font("Consolas", 9f);
+            _dirBox.Location = new Point(22, 100);
+            _dirBox.Size = new Size(540, 26);
+            _dirBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            this.Controls.Add(_dirBox);
+
+            _browseBtn = new Button();
+            _browseBtn.Text = "Browse...";
+            _browseBtn.Location = new Point(570, 99);
+            _browseBtn.Size = new Size(92, 26);
+            _browseBtn.FlatStyle = FlatStyle.Flat;
+            _browseBtn.FlatAppearance.BorderColor = BorderCol;
+            _browseBtn.BackColor = CardBg;
+            _browseBtn.ForeColor = TextMain;
+            _browseBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _browseBtn.Click += delegate { BrowseFolder(); };
+            this.Controls.Add(_browseBtn);
+
+            _shortcutChk = new CheckBox();
+            _shortcutChk.Text = "Create Desktop & Start Menu shortcuts (recommended)";
+            _shortcutChk.Checked = true;
+            _shortcutChk.ForeColor = TextMain;
+            _shortcutChk.Location = new Point(22, 136);
+            _shortcutChk.AutoSize = true;
+            this.Controls.Add(_shortcutChk);
+
+            _launchChk = new CheckBox();
+            _launchChk.Text = "Launch ViceClip Studio immediately after installation finishes";
+            _launchChk.Checked = true;
+            _launchChk.ForeColor = TextMain;
+            _launchChk.Location = new Point(22, 160);
+            _launchChk.AutoSize = true;
+            this.Controls.Add(_launchChk);
+
+            _stageLabel = new Label();
+            _stageLabel.Text = "Ready — click Install to set up ViceClip Studio on this PC.";
+            _stageLabel.Font = new Font("Consolas", 9f, FontStyle.Bold);
+            _stageLabel.ForeColor = Amber;
+            _stageLabel.Location = new Point(22, 192);
+            _stageLabel.Size = new Size(640, 20);
+            this.Controls.Add(_stageLabel);
+
+            _progressBar = new ProgressBar();
+            _progressBar.Minimum = 0;
+            _progressBar.Maximum = 100;
+            _progressBar.Value = 0;
+            _progressBar.Location = new Point(22, 216);
+            _progressBar.Size = new Size(640, 14);
+            _progressBar.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            this.Controls.Add(_progressBar);
+
+            _logBox = new TextBox();
+            _logBox.Multiline = true;
+            _logBox.ReadOnly = true;
+            _logBox.ScrollBars = ScrollBars.Vertical;
+            _logBox.BackColor = CardBg;
+            _logBox.ForeColor = TextMain;
+            _logBox.BorderStyle = BorderStyle.FixedSingle;
+            _logBox.Font = new Font("Consolas", 8.5f);
+            _logBox.Location = new Point(22, 240);
+            _logBox.Size = new Size(640, 180);
+            _logBox.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            this.Controls.Add(_logBox);
+
+            _installBtn = new Button();
+            _installBtn.Text = "Install && Launch ViceClip Studio";
+            _installBtn.Location = new Point(22, 434);
+            _installBtn.Size = new Size(260, 38);
+            _installBtn.FlatStyle = FlatStyle.Flat;
+            _installBtn.FlatAppearance.BorderColor = Amber;
+            _installBtn.BackColor = Amber;
+            _installBtn.ForeColor = BgDark;
+            _installBtn.Font = new Font("Segoe UI Semibold", 9.5f);
+            _installBtn.Cursor = Cursors.Hand;
+            _installBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            _installBtn.Click += delegate { BeginInstall(); };
+            this.Controls.Add(_installBtn);
+
+            _closeBtn = new Button();
+            _closeBtn.Text = "Close";
+            _closeBtn.Location = new Point(562, 434);
+            _closeBtn.Size = new Size(100, 38);
+            _closeBtn.FlatStyle = FlatStyle.Flat;
+            _closeBtn.FlatAppearance.BorderColor = BorderCol;
+            _closeBtn.BackColor = CardBg;
+            _closeBtn.ForeColor = TextMain;
+            _closeBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            _closeBtn.Click += delegate { this.Close(); };
+            this.Controls.Add(_closeBtn);
+        }
+
+        private void BrowseFolder()
+        {
+            using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "Choose folder to install ViceClip Studio";
+                dlg.SelectedPath = _dirBox.Text;
+                if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
+                {
+                    _dirBox.Text = dlg.SelectedPath;
+                }
+            }
+        }
+
+        private void Log(string msg)
+        {
+            if (this.IsDisposed) return;
+            try
+            {
+                this.BeginInvoke((MethodInvoker)delegate
+                {
+                    if (_logBox.IsDisposed) return;
+                    _logBox.AppendText(msg + Environment.NewLine);
+                });
+            }
+            catch { }
+        }
+
+        private void SetProgress(int pct, string status, Color color)
+        {
+            if (this.IsDisposed) return;
+            try
+            {
+                this.BeginInvoke((MethodInvoker)delegate
+                {
+                    if (_progressBar.IsDisposed) return;
+                    _progressBar.Value = Math.Max(0, Math.Min(100, pct));
+                    _stageLabel.Text = status;
+                    _stageLabel.ForeColor = color;
+                });
+            }
+            catch { }
+        }
+
+        private void SetControlsBusy(bool busy, string installBtnText)
+        {
+            if (this.IsDisposed) return;
+            try
+            {
+                this.BeginInvoke((MethodInvoker)delegate
+                {
+                    _dirBox.Enabled = !busy;
+                    _browseBtn.Enabled = !busy;
+                    _shortcutChk.Enabled = !busy;
+                    _launchChk.Enabled = !busy;
+                    _installBtn.Enabled = !busy;
+                    if (installBtnText != null) _installBtn.Text = installBtnText;
+                });
+            }
+            catch { }
+        }
+
+        private void BeginInstall()
+        {
+            if (_isRunning) return;
+            string installDir = (_dirBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(installDir))
+            {
+                MessageBox.Show("Please choose a valid installation directory.", "ViceClip Studio Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            bool makeShortcuts = _shortcutChk.Checked;
+            bool autoLaunch = _launchChk.Checked;
+
+            _isRunning = true;
+            _logBox.Clear();
+            SetControlsBusy(true, "Installing...");
+
+            Thread worker = new Thread((ThreadStart)delegate
+            {
+                ExecuteInstall(installDir, makeShortcuts, autoLaunch);
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        private void ExecuteInstall(string installDir, bool makeShortcuts, bool autoLaunch)
+        {
+            try
+            {
+                SetProgress(6, "Step 1/3: Extracting ViceClip Studio application files...", Amber);
+                Log("[EXTRACT] Installing into: " + installDir);
+                InstallerCore.ExtractEmbeddedPayload(installDir, delegate(string m) { Log(m); });
+
+                SetProgress(16, "Step 2/3: Registering desktop app & shortcuts...", Amber);
+                InstallerCore.RegisterUninstall(installDir);
+                if (makeShortcuts)
+                {
+                    InstallerCore.CreateShortcuts(installDir);
+                    Log("[OK] Created Desktop & Start Menu shortcuts (ViceClip Studio).");
+                }
+
+                SetProgress(20, "Step 3/3: Running environment setup (Python, Node, FFmpeg, GPU/CPU, UI build)...", Amber);
+                Log("[SETUP] Launching setup.ps1 (first install may take 3-8 minutes depending on internet speed)...");
+
+                string logFile = Path.Combine(installDir, "setup_install.log");
+                StringBuilder logAccum = new StringBuilder();
+                Regex stepRx = new Regex(@"^\s*(\d)/8\s+(.+)$");
+
+                string setupScript = Path.Combine(installDir, "setup.ps1");
+                ProcessStartInfo psi = new ProcessStartInfo(
+                    "powershell.exe",
+                    "-NoProfile -ExecutionPolicy Bypass -File \"" + setupScript + "\""
+                );
+                psi.WorkingDirectory = installDir;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+
+                int exitCode;
+                using (Process p = new Process())
+                {
+                    p.StartInfo = psi;
+                    DataReceivedEventHandler handler = delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data == null) return;
+                        string line = e.Data;
+                        lock (logAccum) { logAccum.AppendLine(line); }
+                        Log(line);
+
+                        Match m = stepRx.Match(line);
+                        if (m.Success)
+                        {
+                            int stepNum;
+                            if (int.TryParse(m.Groups[1].Value, out stepNum))
+                            {
+                                int pct = 20 + (int)(stepNum * 9.5);
+                                if (pct > 96) pct = 96;
+                                SetProgress(pct, "Setup " + stepNum + "/8: " + m.Groups[2].Value.Trim(), Amber);
+                            }
+                        }
+                    };
+                    p.OutputDataReceived += handler;
+                    p.ErrorDataReceived += handler;
+                    p.Start();
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    p.WaitForExit();
+                    exitCode = p.ExitCode;
+                }
+
+                try { File.WriteAllText(logFile, logAccum.ToString(), new UTF8Encoding(false)); } catch { }
+
+                if (exitCode != 0)
+                {
+                    SetProgress(0, "Setup paused or failed (exit " + exitCode + "). Review log above.", Color.IndianRed);
+                    Log("[FAIL] setup.ps1 exited with code " + exitCode + ". Log saved to: " + logFile);
+                    SetControlsBusy(false, "Retry Install");
+                    _isRunning = false;
+                    return;
+                }
+
+                SetProgress(100, "ViceClip Studio installed & ready!", Emerald);
+                Log("[DONE] Installation finished cleanly!");
+
+                string launcherExe = Path.Combine(installDir, "ViceClipStudio.exe");
+                if (autoLaunch && File.Exists(launcherExe))
+                {
+                    Log("[LAUNCH] Starting ViceClipStudio.exe ...");
+                    Process.Start(new ProcessStartInfo(launcherExe)
+                    {
+                        WorkingDirectory = installDir,
+                        UseShellExecute = true
+                    });
+                }
+
+                SetControlsBusy(false, "Reinstall / Repair");
+                _isRunning = false;
+            }
+            catch (Exception ex)
+            {
+                Log("[ERROR] " + ex.ToString());
+                SetProgress(0, "Installation error: " + ex.Message, Color.IndianRed);
+                SetControlsBusy(false, "Retry Install");
+                _isRunning = false;
+            }
+        }
+    }
+
+    internal static class InstallerCore
+    {
+        public static void ExtractEmbeddedPayload(string targetDir, Action<string> log)
+        {
+            string fullRoot = Path.GetFullPath(targetDir);
+            Directory.CreateDirectory(fullRoot);
+            string normalizedRoot = fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+            Assembly asm = Assembly.GetExecutingAssembly();
+            using (Stream zipStream = asm.GetManifestResourceStream("ViceClipPayload.zip"))
+            {
+                if (zipStream == null) throw new InvalidOperationException("Embedded payload ViceClipPayload.zip not found.");
+                using (ZipArchive archive = new ZipArchive(zipStream, ZipArchiveMode.Read))
+                {
+                    int extracted = 0;
+                    foreach (ZipArchiveEntry entry in archive.Entries)
+                    {
+                        string rel = (entry.FullName ?? "").Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+                        if (string.IsNullOrEmpty(rel)) continue;
+
+                        string destPath = Path.GetFullPath(Path.Combine(fullRoot, rel));
+                        if (!destPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidOperationException("Blocked unsafe archive entry path: " + rel);
+                        }
+
+                        if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\"))
+                        {
+                            Directory.CreateDirectory(destPath);
+                            continue;
+                        }
+
+                        // Preserve user configuration and existing media caches on upgrade
+                        if (string.Equals(rel, ".env", StringComparison.OrdinalIgnoreCase) && File.Exists(destPath))
+                        {
+                            continue;
+                        }
+
+                        string parent = Path.GetDirectoryName(destPath);
+                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+                        entry.ExtractToFile(destPath, true);
+                        extracted++;
+                    }
+                    if (log != null) log("[OK] Extracted " + extracted + " files cleanly.");
+                }
+            }
+
+            using (Stream launcherStream = asm.GetManifestResourceStream("ViceClipLauncher.exe"))
+            {
+                if (launcherStream == null) throw new InvalidOperationException("Embedded launcher ViceClipLauncher.exe not found.");
+                string launcherOut = Path.Combine(fullRoot, "ViceClipStudio.exe");
+                using (FileStream fs = new FileStream(launcherOut, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    launcherStream.CopyTo(fs);
+                }
+                if (log != null) log("[OK] Installed native desktop launcher: ViceClipStudio.exe");
+            }
+        }
+
+        public static void RegisterUninstall(string installDir)
+        {
+            string launcherExe = Path.Combine(installDir, "ViceClipStudio.exe");
+            string icoPath = Path.Combine(installDir, "installer", "viceclip.ico");
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\ViceClipStudio"))
+            {
+                if (key == null) return;
+                key.SetValue("DisplayName", "ViceClip Studio");
+                key.SetValue("DisplayVersion", "1.0.0");
+                key.SetValue("Publisher", "ViceClip Studio Open Source");
+                key.SetValue("InstallLocation", installDir);
+                key.SetValue("DisplayIcon", File.Exists(icoPath) ? icoPath : launcherExe);
+                key.SetValue("UninstallString", "\"" + launcherExe + "\" --uninstall");
+                key.SetValue("URLInfoAbout", "https://github.com/smukulsaini369090-hub/viceclip-studio");
+                key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+            }
+        }
+
+        public static void CreateShortcuts(string installDir)
+        {
+            string launcherExe = Path.Combine(installDir, "ViceClipStudio.exe");
+            string icoPath = Path.Combine(installDir, "installer", "viceclip.ico");
+            string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "ViceClip Studio.lnk");
+            string startMenuDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "ViceClip Studio");
+            Directory.CreateDirectory(startMenuDir);
+
+            CreateShortcut(desktopLnk, launcherExe, "", installDir, icoPath, "Launch ViceClip Studio AI Shorts Workstation");
+            CreateShortcut(Path.Combine(startMenuDir, "ViceClip Studio.lnk"), launcherExe, "", installDir, icoPath, "Launch ViceClip Studio AI Shorts Workstation");
+            CreateShortcut(Path.Combine(startMenuDir, "Uninstall ViceClip Studio.lnk"), launcherExe, "--uninstall", installDir, icoPath, "Uninstall ViceClip Studio");
+        }
+
+        private static void CreateShortcut(string shortcutPath, string targetPath, string arguments, string workDir, string iconPath, string description)
+        {
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) return;
+            object shell = Activator.CreateInstance(shellType);
+            object sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { shortcutPath });
+            Type scType = sc.GetType();
+            scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { targetPath });
+            scType.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { arguments ?? "" });
+            scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
+            scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { description });
+            if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
+            {
+                scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { iconPath + ",0" });
+            }
+            scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+        }
+    }
+
+    internal static class Program
+    {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            try { SetProcessDPIAware(); } catch { }
+
+            bool extractOnly = false;
+            string dirArg = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = (args[i] ?? "").Trim().ToLowerInvariant();
+                if (a == "--version" || a == "-v" || a == "--help" || a == "-h")
+                {
+                    Console.WriteLine("ViceClip-Studio-Setup v1.0.0");
+                    return 0;
+                }
+                if (a == "--extract-only") extractOnly = true;
+                if (a == "--dir" && i + 1 < args.Length)
+                {
+                    dirArg = args[++i];
+                }
+            }
+
+            if (extractOnly)
+            {
+                if (string.IsNullOrEmpty(dirArg))
+                {
+                    Console.Error.WriteLine("Missing --dir <path> for --extract-only.");
+                    return 2;
+                }
+                InstallerCore.ExtractEmbeddedPayload(dirArg, delegate(string m) { Console.WriteLine(m); });
+                return 0;
+            }
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new SetupForm());
+            return 0;
+        }
+    }
+}

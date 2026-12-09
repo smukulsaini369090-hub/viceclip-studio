@@ -4,6 +4,7 @@
 > **Outperform OpusClip with zero monthly subscriptions, zero cloud queue times, and 100% hardware-accelerated local rendering on your own PC.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Download Windows Installer](https://img.shields.io/badge/Download-Windows%2010%2F11%20(.exe)-10B981?style=flat&logo=windows&logoColor=white)](https://github.com/smukulsaini369090-hub/viceclip-studio/releases/latest/download/ViceClip-Studio-Setup.exe)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-viceclip--studio.vercel.app-00F0FF?style=flat&logo=vercel&logoColor=white)](https://viceclip-studio.vercel.app/)
 [![Python: 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![CUDA: 12.4](https://img.shields.io/badge/CUDA-12.4-76B900?logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-toolkit)
@@ -102,10 +103,10 @@ Open your hosted Vercel / web app URL directly in any browser and connect a remo
 ### Option 2: 1-Click Universal Local PC Mode (Windows / macOS / Linux)
 Runs 100% locally on your own laptop/PC (automatically uses **NVIDIA CUDA + `h264_nvenc`** if present, or **CPU `int8` + `libx264`** cleanly on laptops without a dedicated GPU).
 
-#### Windows 10 / 11 (Zero-Prerequisite 1-Click Setup)
-1. Clone or unzip the repository (or extract `ViceClip-Studio-Portable.zip`).
-2. Double-click **`setup.bat`** (auto-installs Python 3.12, Node.js LTS, and FFmpeg via `winget` if missing, detects NVIDIA GPU vs CPU mode, installs backend/frontend deps, builds the production UI, and adds a **ViceClip Studio** Desktop shortcut).
-3. Double-click **`start.bat`** to launch both backend (`http://127.0.0.1:8000`) and frontend (`http://localhost:3000`).
+#### Windows 10 / 11 (1-Click `.exe` Application Installer — Recommended)
+1. Download **`ViceClip-Studio-Setup.exe`** from [GitHub Releases](https://github.com/smukulsaini369090-hub/viceclip-studio/releases/latest/download/ViceClip-Studio-Setup.exe).
+2. Double-click **`ViceClip-Studio-Setup.exe`** and click **Install & Launch ViceClip Studio** (installs cleanly per-user in `%LocalAppData%\ViceClip-Studio` with no admin prompts, auto-installs Python 3.12, Node.js, and FFmpeg via `winget`, configures NVIDIA CUDA or CPU fallback, adds Desktop & Start Menu shortcuts, and launches `ViceClipStudio.exe` automatically).
+3. *Or from source:* double-click **`setup.bat`** then **`start.bat`**.
 
 #### macOS / Linux
 ```bash
@@ -114,7 +115,7 @@ chmod +x setup.sh start.sh
 ./start.sh
 ```
 
-> **Maintainer Tip:** Run `powershell -ExecutionPolicy Bypass -File scripts/build_portable.ps1` to generate a clean redistributable `dist/ViceClip-Studio-Portable.zip`.
+> **Maintainer Tip:** Build standalone Windows binaries locally with `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_windows_exe.ps1` (outputs `dist/ViceClip-Studio-Setup.exe`, `dist/ViceClipStudio.exe`, and `dist/ViceClip-Studio-Portable.zip`).
 
 ---
 

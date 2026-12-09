@@ -59,13 +59,25 @@ Write-Host ""
 Write-Step "1/8  Checking / Installing Python 3.11+"
 
 function Find-PythonCmd {
-    foreach ($candidate in @("python", "python3", "py -3")) {
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python311\python.exe"),
+        "C:\Program Files\Python312\python.exe",
+        "C:\Program Files\Python311\python.exe",
+        "python",
+        "python3",
+        "py -3"
+    )
+    foreach ($candidate in $candidates) {
         try {
             $parts = $candidate.Split(" ")
             $cmdName = $parts[0]
+            if ($cmdName.Contains("\") -and -not (Test-Path $cmdName)) { continue }
+            $resolved = Get-Command $cmdName -ErrorAction SilentlyContinue
+            if ($resolved -and $resolved.Source -like "*WindowsApps*") { continue }
             $cmdArgs = if ($parts.Length -gt 1) { $parts[1..($parts.Length - 1)] } else { @() }
             $ver = & $cmdName @cmdArgs --version 2>&1
-            if ($ver -match "Python 3\.(\d+)" -and [int]$Matches[1] -ge 11) {
+            if ($LASTEXITCODE -eq 0 -and $ver -match "Python 3\.(\d+)" -and [int]$Matches[1] -ge 11) {
                 return @{ Cmd = $candidate; Version = $ver }
             }
         } catch { }
@@ -165,6 +177,10 @@ if (-not $torchReady) {
         Write-Warn "No NVIDIA GPU detected — installing PyTorch CPU runtime (libx264 + Whisper CPU)."
         & $VenvPip install torch torchvision torchaudio
     }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Fail "PyTorch installation failed (exit $LASTEXITCODE)."
+        exit $LASTEXITCODE
+    }
 }
 
 # -- 5. BACKEND REQUIREMENTS --------------------------------------------------
@@ -176,6 +192,10 @@ if (-not (Test-Path $reqFile)) {
     exit 1
 }
 & $VenvPip install -r $reqFile
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail "Backend Python package installation failed (exit $LASTEXITCODE)."
+    exit $LASTEXITCODE
+}
 Write-Ok "Backend dependencies installed"
 
 # -- 6. FFMPEG CHECK & AUTO-INSTALL -------------------------------------------
@@ -238,7 +258,15 @@ if (Test-Path (Join-Path $frontendDir "package.json")) {
         } else {
             npm install
         }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Fail "Frontend npm install failed (exit $LASTEXITCODE)."
+            exit $LASTEXITCODE
+        }
         npm run build
+        if ($LASTEXITCODE -ne 0) {
+            Write-Fail "Frontend production build failed (exit $LASTEXITCODE)."
+            exit $LASTEXITCODE
+        }
     } finally {
         Pop-Location
     }
@@ -248,11 +276,15 @@ if (Test-Path (Join-Path $frontendDir "package.json")) {
 try {
     $desktop = [Environment]::GetFolderPath("Desktop")
     if ($desktop -and (Test-Path $desktop)) {
+        $launcherExe = Join-Path $ProjectRoot "ViceClipStudio.exe"
+        $targetLnk = if (Test-Path $launcherExe) { $launcherExe } else { Join-Path $ProjectRoot "start.bat" }
+        $icoPath = Join-Path $ProjectRoot "installer\viceclip.ico"
         $wsh = New-Object -ComObject WScript.Shell
         $lnk = $wsh.CreateShortcut((Join-Path $desktop "ViceClip Studio.lnk"))
-        $lnk.TargetPath = Join-Path $ProjectRoot "start.bat"
+        $lnk.TargetPath = $targetLnk
         $lnk.WorkingDirectory = $ProjectRoot
         $lnk.Description = "Launch ViceClip Studio AI Shorts Workstation"
+        if (Test-Path $icoPath) { $lnk.IconLocation = "$icoPath,0" }
         $lnk.Save()
         Write-Ok "Created Desktop shortcut: ViceClip Studio.lnk"
     }

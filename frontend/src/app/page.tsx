@@ -36,6 +36,7 @@ import {
 import { useTelemetry } from "@/lib/sse";
 import {
   DEFAULT_LOCAL_WORKER_URL,
+  WINDOWS_INSTALLER_URL,
   getWorkerBaseUrl,
   getWorkerToken,
   setWorkerConfig,
@@ -404,23 +405,34 @@ export default function StudioPage() {
               </div>
 
               {/* Option B: 1-Click Local PC Setup */}
-              <div className="bg-studio-950 border border-studio-800 rounded-lg p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div className="bg-studio-950 border border-studio-800 rounded-lg p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-mono text-tally-emerald font-medium flex items-center gap-1.5">
                     <Laptop className="w-3.5 h-3.5" />
                     <span>Option 2 · Free 1-Click Local PC Engine (Win / Mac / Linux)</span>
                   </span>
-                  <button
-                    type="button"
-                    disabled={isConnectingWorker}
-                    onClick={() => handleQuickConnectWorker(DEFAULT_LOCAL_WORKER_URL, "")}
-                    className="px-2.5 py-1 rounded bg-studio-800 hover:bg-studio-700 border border-studio-700 text-[11px] font-mono text-studio-200 whitespace-nowrap"
-                  >
-                    Retry 127.0.0.1:8000
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={WINDOWS_INSTALLER_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 rounded bg-tally-emerald hover:bg-emerald-400 text-studio-950 font-mono text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap btn-tactile"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Download Windows .exe</span>
+                    </a>
+                    <button
+                      type="button"
+                      disabled={isConnectingWorker}
+                      onClick={() => handleQuickConnectWorker(DEFAULT_LOCAL_WORKER_URL, "")}
+                      className="px-2.5 py-1 rounded bg-studio-800 hover:bg-studio-700 border border-studio-700 text-[11px] font-mono text-studio-200 whitespace-nowrap"
+                    >
+                      Retry 127.0.0.1:8000
+                    </button>
+                  </div>
                 </div>
                 <p className="text-[11px] font-mono text-studio-400 leading-relaxed">
-                  Windows: run <span className="text-studio-200">setup.bat</span> then <span className="text-studio-200">start.bat</span> (auto-installs Python, Node & FFmpeg via winget; works on NVIDIA GPU or CPU). Mac/Linux: <span className="text-studio-200">./setup.sh &amp;&amp; ./start.sh</span>.
+                  Windows: run <span className="text-studio-200">ViceClip-Studio-Setup.exe</span> (or <span className="text-studio-200">setup.bat</span>) to auto-install Python, Node, FFmpeg &amp; launch <span className="text-studio-200">ViceClipStudio.exe</span>. Mac/Linux: <span className="text-studio-200">./setup.sh &amp;&amp; ./start.sh</span>.
                 </p>
               </div>
             </div>

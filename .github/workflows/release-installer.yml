@@ -1,0 +1,49 @@
+name: Build & Publish Windows Installer (.exe)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    name: Build ViceClip-Studio-Setup.exe
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Windows Setup EXE & Portable Zip
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows_exe.ps1
+
+      - name: Smoke-test Setup EXE extraction
+        shell: powershell
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "vc_smoke_extract"
+          $p1 = Start-Process -FilePath .\dist\ViceClip-Studio-Setup.exe -ArgumentList @('--version') -Wait -PassThru
+          if ($p1.ExitCode -ne 0) { throw "Setup EXE --version failed ($($p1.ExitCode))" }
+          $p2 = Start-Process -FilePath .\dist\ViceClip-Studio-Setup.exe -ArgumentList @('--extract-only', '--dir', $tmp) -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { throw "Setup EXE --extract-only failed ($($p2.ExitCode))" }
+          if (-not (Test-Path (Join-Path $tmp "setup.ps1"))) { throw "setup.ps1 missing after extract" }
+          if (-not (Test-Path (Join-Path $tmp "backend\app\main.py"))) { throw "backend/app/main.py missing after extract" }
+          if (-not (Test-Path (Join-Path $tmp "ViceClipStudio.exe"))) { throw "ViceClipStudio.exe missing after extract" }
+          Write-Host "Setup EXE extraction smoke test PASSED"
+
+      - name: Publish Release Assets on Tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ViceClip-Studio-Setup.exe
+            dist/ViceClip-Studio-Portable.zip
+          generate_release_notes: true

@@ -16,6 +16,7 @@ import {
   Server,
   Cloud,
   Laptop,
+  Download,
 } from "lucide-react";
 import { GeminiTestResult, SettingsResponse, SystemStatus } from "@/types";
 import {
@@ -27,6 +28,7 @@ import {
 } from "@/lib/api";
 import {
   DEFAULT_LOCAL_WORKER_URL,
+  WINDOWS_INSTALLER_URL,
   getWorkerBaseUrl,
   getWorkerToken,
   isLocalWorkerUrl,
@@ -282,15 +284,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => handleTestAndApplyWorker()}
-                disabled={isCheckingWorker}
-                className="px-3 py-1.5 rounded bg-studio-800 hover:bg-studio-700 border border-studio-700 text-xs font-mono text-studio-200 flex items-center gap-1.5 transition-colors disabled:opacity-50"
-              >
-                {isCheckingWorker ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5 text-tally-amber" />}
-                <span>Connect & verify worker</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleTestAndApplyWorker()}
+                  disabled={isCheckingWorker}
+                  className="px-3 py-1.5 rounded bg-studio-800 hover:bg-studio-700 border border-studio-700 text-xs font-mono text-studio-200 flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                >
+                  {isCheckingWorker ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5 text-tally-amber" />}
+                  <span>Connect & verify worker</span>
+                </button>
+                <a
+                  href={WINDOWS_INSTALLER_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded bg-studio-900 hover:bg-studio-800 border border-studio-700 text-[11px] font-mono text-tally-emerald flex items-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Windows .exe</span>
+                </a>
+              </div>
               <div className="text-[11px] font-mono">
                 {workerError ? (
                   <span className="text-tally-red">{workerError}</span>
