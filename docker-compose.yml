@@ -1,0 +1,38 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        # Switch to python:3.12-slim + https://download.pytorch.org/whl/cpu on non-NVIDIA hosts
+        BASE_IMAGE: ${DOCKER_BASE_IMAGE:-nvidia/cuda:12.4.1-runtime-ubuntu22.04}
+        TORCH_INDEX: ${DOCKER_TORCH_INDEX:-https://download.pytorch.org/whl/cu124}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      WORKER_MODE: cloud
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      WORKER_ACCESS_TOKEN: ${WORKER_ACCESS_TOKEN:-}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cuda}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8_float16}
+    volumes:
+      - viceclip_cache:/data/cache
+      - viceclip_output:/data/output
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://127.0.0.1:8000}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  viceclip_cache:
+  viceclip_output:

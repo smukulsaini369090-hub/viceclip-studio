@@ -10,8 +10,11 @@ ENV/
 .env.local
 .env.*.local
 
-# Sensitive API Keys & Config
+# Sensitive API Keys, Cookies & Config
 .env
+cookies.txt
+*cookies*.txt
+cache/cookies/
 
 # Python Bytecode & Cache
 __pycache__/

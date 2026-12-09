@@ -150,12 +150,20 @@ class ViceClipSettings(BaseSettings):
     whisper_compute_type: str = Field(default="int8_float16")
     whisper_device: str = Field(default="cuda")
 
-    # ── Server ───────────────────────────────────────────────────────────────
+    # ── YouTube Authentication (Optional, User-Supplied Only) ────────────────
+    ytdlp_cookies_file: str = Field(default="", description="Optional path to user-exported Netscape cookies.txt")
+    ytdlp_cookies_browser: str = Field(default="", description="Optional user-selected browser name for yt-dlp")
+
+    # ── Server & Cloud Worker Configuration ───────────────────────────────────
     backend_host: str = Field(default="127.0.0.1")
     backend_port: int = Field(default=8000)
     frontend_port: int = Field(default=3000)
+    worker_mode: str = Field(default="auto", description="auto | local | cloud")
+    cors_origins: str = Field(default="", description="Comma-separated extra CORS origins for cloud UIs")
+    worker_access_token: str = Field(default="", description="Optional bearer/header token protecting public cloud API routes")
 
     # ── Runtime capabilities (populated by check_capabilities) ───────────────
+    _capabilities_scanned: bool = False
     _ffmpeg_available: bool = False
     _nvenc_available: bool = False
     _cuda_available: bool = False
@@ -223,17 +231,28 @@ class ViceClipSettings(BaseSettings):
             if ffmpeg_dir.lower() not in current_path.lower():
                 os.environ["PATH"] = ffmpeg_dir + os.pathsep + current_path
 
-        # Run hardware scan immediately
-        self.check_capabilities()
+        # Restore persisted non-secret yt-dlp auth metadata & scan hardware once
+        self.load_persisted_ytdlp_auth()
+        self.check_capabilities(force_refresh=True)
 
     # ── hardware capability scanner ──────────────────────────────────────────
 
-    def check_capabilities(self) -> dict:
+    def check_capabilities(self, force_refresh: bool = False) -> dict:
         """
-        Run every hardware probe once at startup.
-        Returns a summary dict suitable for the ``/api/status`` endpoint.
+        Return hardware capabilities; runs full FFmpeg/NVENC probes once at startup
+        (or when `force_refresh=True`) to avoid spawning NVENC test processes on `/api/status` polls.
         """
         import os, shutil
+
+        if self._capabilities_scanned and not force_refresh:
+            return {
+                "ffmpeg": self._ffmpeg_available,
+                "nvenc": self._nvenc_available,
+                "cuda": self._cuda_available,
+                "cuda_device": self._cuda_device_name,
+                "vram_total_mb": self._vram_total_mb,
+                "encoder": self.encoder,
+            }
 
         self._ffmpeg_available = check_ffmpeg_available(self.ffmpeg_path)
         if not self._ffmpeg_available:
@@ -261,6 +280,7 @@ class ViceClipSettings(BaseSettings):
         self._cuda_available = check_cuda_available()
         self._cuda_device_name = get_cuda_device_name()
         self._vram_total_mb = get_vram_total_mb()
+        self._capabilities_scanned = True
 
         caps = {
             "ffmpeg": self._ffmpeg_available,
@@ -307,6 +327,84 @@ class ViceClipSettings(BaseSettings):
     @property
     def db_path(self) -> Path:
         return Path(self.cache_dir) / "viceclip_studio.db"
+
+    @property
+    def resolved_worker_mode(self) -> str:
+        """Resolve whether this backend runs as a local desktop worker or hosted cloud worker."""
+        import os
+
+        explicit = (self.worker_mode or "").strip().lower()
+        if explicit in ("local", "cloud"):
+            return explicit
+        is_container_or_cloud = (
+            os.path.exists("/.dockerenv")
+            or bool(os.environ.get("MODAL_ENVIRONMENT"))
+            or bool(os.environ.get("RENDER"))
+            or bool(os.environ.get("RAILWAY_ENVIRONMENT"))
+            or (sys.platform != "win32" and bool(os.environ.get("PORT")))
+        )
+        return "cloud" if is_container_or_cloud else "local"
+
+    @property
+    def allowed_cors_origins(self) -> list[str]:
+        """Combine local Studio URLs with configured CORS_ORIGINS."""
+        origins = [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+        ]
+        for raw in (self.cors_origins or "").split(","):
+            val = raw.strip().rstrip("/")
+            if val and val not in origins:
+                origins.append(val)
+        return origins
+
+    @property
+    def managed_cookies_path(self) -> Path:
+        """Git-ignored cache location for user-supplied Netscape YouTube cookies."""
+        return (Path(self.cache_dir).resolve() / "youtube_cookies.txt").resolve()
+
+    @property
+    def managed_auth_meta_path(self) -> Path:
+        """Git-ignored cache metadata file persisting selected yt-dlp browser option."""
+        return (Path(self.cache_dir).resolve() / "ytdlp_auth.json").resolve()
+
+    def load_persisted_ytdlp_auth(self) -> None:
+        """Load persisted browser choice from git-ignored cache metadata."""
+        import json
+
+        meta = self.managed_auth_meta_path
+        if meta.is_file():
+            try:
+                data = json.loads(meta.read_text(encoding="utf-8"))
+                browser = str(data.get("ytdlp_cookies_browser", "") or "").strip().lower()
+                if browser and not self.ytdlp_cookies_browser:
+                    self.ytdlp_cookies_browser = browser
+            except (OSError, ValueError):
+                pass
+
+    def save_persisted_ytdlp_auth(self) -> None:
+        """Persist non-secret browser selection into git-ignored cache metadata."""
+        import json
+
+        meta = self.managed_auth_meta_path
+        meta.parent.mkdir(parents=True, exist_ok=True)
+        meta.write_text(
+            json.dumps({"ytdlp_cookies_browser": (self.ytdlp_cookies_browser or "").strip().lower()}),
+            encoding="utf-8",
+        )
+
+    @property
+    def resolved_youtube_cookies_file(self) -> Optional[str]:
+        """Return resolved Netscape cookies file path if explicitly configured and non-empty."""
+        raw = (self.ytdlp_cookies_file or "").strip()
+        candidates = [Path(raw).expanduser().resolve()] if raw else []
+        candidates.append(self.managed_cookies_path)
+        for cand in candidates:
+            if cand.is_file() and cand.stat().st_size > 0:
+                return str(cand)
+        return None
 
     @property
     def workspace_path(self) -> Path:

@@ -331,6 +331,8 @@ class SystemStatus(BaseModel):
     encoder: str = "libx264"
     python_version: str = ""
     workspace_dir: str = ""
+    worker_mode: str = "local"
+    auth_required: bool = False
 
 
 class GeminiTestResult(BaseModel):
@@ -354,3 +356,5 @@ class SettingsResponse(BaseModel):
     target_fps: int = 60
     caption_theme: str = "vice_city_neon"
     output_dir: str = ""
+    youtube_cookies_set: bool = False
+    youtube_cookies_browser: str = ""

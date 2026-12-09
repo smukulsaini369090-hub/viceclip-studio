@@ -15,6 +15,7 @@ interface HeaderProps {
   onOpenRetentionVault: () => void;
   onOpenCache: () => void;
   onOpenShortcuts?: () => void;
+  onWorkerNotice?: (msg: string) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -27,14 +28,19 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenRetentionVault,
   onOpenCache,
   onOpenShortcuts,
+  onWorkerNotice,
 }) => {
   const vramPct = vramTotalMb > 0 ? Math.round((vramUsedMb / vramTotalMb) * 100) : 0;
   const isNvenc = systemStatus?.encoder === "h264_nvenc";
   const hasTelemetry = Boolean(systemStatus) || isBackendOnline;
+  const modeTag = systemStatus?.worker_mode === "cloud" ? "Cloud" : "Local";
 
   const handleOpenExplorer = async () => {
     try {
-      await openOutputFolder();
+      const res = await openOutputFolder();
+      if (res.hosted && res.message) {
+        onWorkerNotice?.(res.message);
+      }
     } catch (err) {
       console.error("Failed to open explorer", err);
     }
@@ -73,8 +79,8 @@ export const Header: React.FC<HeaderProps> = ({
             {!hasTelemetry
               ? "Worker offline"
               : isNvenc
-              ? "NVENC (RTX 3050)"
-              : "x264 (CPU)"}
+              ? `NVENC (${modeTag})`
+              : `x264 CPU (${modeTag})`}
           </span>
         </div>
 

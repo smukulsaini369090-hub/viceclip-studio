@@ -25,6 +25,53 @@ from app.db.models import HeatmapPoint, TimestampedComment
 
 logger = logging.getLogger("viceclip.extractor")
 _WIN_CREATE_NO_WINDOW: int = 0x08000000 if sys.platform == "win32" else 0
+_ALLOWED_COOKIE_BROWSERS = {"chrome", "brave", "edge", "firefox", "opera", "vivaldi"}
+
+
+class YouTubeAuthRequiredError(RuntimeError):
+    """Raised cleanly when YouTube requires user sign-in / anti-bot cookie verification."""
+
+
+def apply_ytdlp_auth_options(opts: dict, settings: object) -> dict:
+    """
+    Attach sanctioned, user-configured cookie authentication (`cookiefile` or explicit
+    `cookiesfrombrowser`) to a yt-dlp options dict when configured by the user.
+    """
+    cookie_file = getattr(settings, "resolved_youtube_cookies_file", None)
+    if cookie_file and os.path.isfile(cookie_file):
+        opts["cookiefile"] = cookie_file
+        return opts
+
+    browser = (getattr(settings, "ytdlp_cookies_browser", "") or "").strip().lower()
+    if browser in _ALLOWED_COOKIE_BROWSERS:
+        opts["cookiesfrombrowser"] = (browser,)
+    return opts
+
+
+def _map_ytdlp_auth_error(exc: Exception) -> Optional[YouTubeAuthRequiredError]:
+    """Translate raw yt-dlp bot/cookie errors into concise actionable UI guidance."""
+    msg = str(exc)
+    low = msg.lower()
+    if (
+        "could not copy chrome cookie database" in low
+        or "failed to decrypt" in low
+        or "cookie database" in low
+        or "dpapi" in low
+    ):
+        return YouTubeAuthRequiredError(
+            "Chromium browsers on Windows (Chrome/Brave/Edge) lock and encrypt cookie databases while running (and often after closing on recent versions). Export cookies.txt from your YouTube tab (e.g. 'Get cookies.txt LOCALLY') and upload/paste it in Settings -> YouTube Authentication, or select Firefox."
+        )
+    if (
+        "sign in to confirm you're not a bot" in low
+        or "confirm you’re not a bot" in low
+        or "confirm you are not a bot" in low
+        or "use --cookies" in low
+        or "cookies-from-browser" in low
+    ):
+        return YouTubeAuthRequiredError(
+            "YouTube requires account sign-in verification for this video. Open Settings (top-right gear) -> YouTube Authentication to upload/paste a Netscape cookies.txt file or select your signed-in browser, or complete YouTube sign-in in your browser first."
+        )
+    return None
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # VIDEO-ID NORMALISATION
@@ -285,12 +332,19 @@ async def extract_video(
     }
     if js_runtimes:
         video_opts["js_runtimes"] = js_runtimes
+    apply_ytdlp_auth_options(video_opts, settings)
 
     info: dict = {}
 
     def _run_download() -> dict:
-        with yt_dlp.YoutubeDL(video_opts) as ydl:
-            return ydl.extract_info(canonical_url, download=True)
+        try:
+            with yt_dlp.YoutubeDL(video_opts) as ydl:
+                return ydl.extract_info(canonical_url, download=True)
+        except Exception as exc:
+            mapped = _map_ytdlp_auth_error(exc)
+            if mapped is not None:
+                raise mapped from exc
+            raise
 
     loop = asyncio.get_running_loop()
     info = await loop.run_in_executor(None, _run_download)
@@ -363,6 +417,7 @@ async def extract_video(
         }
         if js_runtimes:
             audio_opts["js_runtimes"] = js_runtimes
+        apply_ytdlp_auth_options(audio_opts, settings)
 
         def _run_audio() -> None:
             with yt_dlp.YoutubeDL(audio_opts) as ydl:

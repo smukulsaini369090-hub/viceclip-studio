@@ -89,38 +89,32 @@ Most cloud-based AI clippers (such as OpusClip, Klap, or Munch) charge **$20 to 
 
 ---
 
-## 🚀 Quick Start: Run On Your Own PC (3 Steps)
+## 🚀 Quick Start: 2 Ways to Use ViceClip Studio
 
-### Step 1: Clone the Repository
+### Option 1: Browser-Only Cloud Mode (Any Device — Zero Local Install)
+Open your hosted Vercel / web app URL directly in any browser and connect a remote GPU/CPU worker once:
+1. Deploy the worker to **Modal (Serverless NVIDIA T4 GPU)**, **Docker GPU/CPU**, or **Render** — see [DEPLOY.md](DEPLOY.md) for copy-paste deployment commands.
+2. Open the Studio in your browser, paste your worker URL (or open `?worker=https://your-worker-url`), and optionally enter your `WORKER_ACCESS_TOKEN`.
+3. Paste any YouTube link and render Shorts straight from your browser.
+
+---
+
+### Option 2: 1-Click Universal Local PC Mode (Windows / macOS / Linux)
+Runs 100% locally on your own laptop/PC (automatically uses **NVIDIA CUDA + `h264_nvenc`** if present, or **CPU `int8` + `libx264`** cleanly on laptops without a dedicated GPU).
+
+#### Windows 10 / 11 (Zero-Prerequisite 1-Click Setup)
+1. Clone or unzip the repository (or extract `ViceClip-Studio-Portable.zip`).
+2. Double-click **`setup.bat`** (auto-installs Python 3.12, Node.js LTS, and FFmpeg via `winget` if missing, detects NVIDIA GPU vs CPU mode, installs backend/frontend deps, builds the production UI, and adds a **ViceClip Studio** Desktop shortcut).
+3. Double-click **`start.bat`** to launch both backend (`http://127.0.0.1:8000`) and frontend (`http://localhost:3000`).
+
+#### macOS / Linux
 ```bash
-git clone https://github.com/smukulsaini369090-hub/viceclip-studio.git
-cd viceclip-studio
+chmod +x setup.sh start.sh
+./setup.sh
+./start.sh
 ```
 
-### Step 2: Run the 1-Click Installer
-Double-click `setup.bat` (or run PowerShell):
-```powershell
-powershell -ExecutionPolicy Bypass -File setup.ps1
-```
-*What this does automatically:*
-- Initializes an isolated Python virtual environment (`.venv`).
-- Auto-detects your NVIDIA GPU and installs PyTorch with CUDA 12.4 acceleration.
-- Installs backend requirements (`faster-whisper`, `fastapi`, `uvicorn`, `librosa`, etc.).
-- Verifies FFmpeg and NVENC hardware encoder readiness.
-- Installs Next.js frontend dependencies via `npm install`.
-- Generates default audio SFX and synthwave music loops.
-
-> **Tip (FFmpeg):** If you don't have FFmpeg installed, run this in PowerShell:
-> ```powershell
-> winget install Gyan.FFmpeg
-> ```
-
-### Step 3: Launch ViceClip Studio
-Double-click `start.bat` (or `start_viceclip.bat`):
-```cmd
-start.bat
-```
-Both the FastAPI backend (`http://127.0.0.1:8000`) and the Next.js Studio frontend (`http://localhost:3000`) will boot up and automatically open in your default browser.
+> **Maintainer Tip:** Run `powershell -ExecutionPolicy Bypass -File scripts/build_portable.ps1` to generate a clean redistributable `dist/ViceClip-Studio-Portable.zip`.
 
 ---
 

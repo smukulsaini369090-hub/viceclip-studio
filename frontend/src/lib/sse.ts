@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { PipelineTelemetry } from "@/types";
+import { getWorkerBaseUrl, getWorkerToken, WORKER_CHANGED_EVENT } from "@/lib/workerConfig";
 
 export function useTelemetry() {
   const [telemetry, setTelemetry] = useState<PipelineTelemetry>({
@@ -18,14 +19,29 @@ export function useTelemetry() {
   useEffect(() => {
     let es: EventSource | null = null;
     let retryTimeout: NodeJS.Timeout | null = null;
+    let disposed = false;
 
     function connect() {
+      if (disposed) return;
+      if (retryTimeout) {
+        clearTimeout(retryTimeout);
+        retryTimeout = null;
+      }
+      if (es) {
+        es.close();
+        es = null;
+      }
+
       try {
-        const sseUrl = process.env.NEXT_PUBLIC_API_URL ? `${process.env.NEXT_PUBLIC_API_URL}/api/events/stream` : "http://127.0.0.1:8000/api/events/stream";
+        const base = getWorkerBaseUrl();
+        const tok = getWorkerToken();
+        const sseUrl = tok
+          ? `${base}/api/events/stream?token=${encodeURIComponent(tok)}`
+          : `${base}/api/events/stream`;
         es = new EventSource(sseUrl);
 
         es.onopen = () => {
-          setIsConnected(true);
+          if (!disposed) setIsConnected(true);
         };
 
         es.addEventListener("pipeline_event", (e) => {
@@ -56,21 +72,34 @@ export function useTelemetry() {
         });
 
         es.onerror = () => {
-          setIsConnected(false);
+          if (!disposed) setIsConnected(false);
           if (es) {
             es.close();
+            es = null;
           }
-          retryTimeout = setTimeout(connect, 3000);
+          if (!disposed) {
+            retryTimeout = setTimeout(connect, 3000);
+          }
         };
-      } catch (err) {
-        setIsConnected(false);
-        retryTimeout = setTimeout(connect, 3000);
+      } catch {
+        if (!disposed) {
+          setIsConnected(false);
+          retryTimeout = setTimeout(connect, 3000);
+        }
       }
     }
 
+    const handleWorkerChange = () => {
+      setIsConnected(false);
+      connect();
+    };
+
     connect();
+    window.addEventListener(WORKER_CHANGED_EVENT, handleWorkerChange);
 
     return () => {
+      disposed = true;
+      window.removeEventListener(WORKER_CHANGED_EVENT, handleWorkerChange);
       if (es) es.close();
       if (retryTimeout) clearTimeout(retryTimeout);
     };

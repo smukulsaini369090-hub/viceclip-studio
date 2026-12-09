@@ -1,0 +1,111 @@
+export const DEFAULT_LOCAL_WORKER_URL = "http://127.0.0.1:8000";
+export const WORKER_CHANGED_EVENT = "viceclip-worker-changed";
+
+const STORAGE_URL_KEY = "viceclip_worker_url";
+const STORAGE_TOKEN_KEY = "viceclip_worker_token";
+
+let queryInitialized = false;
+
+export function normalizeWorkerUrl(raw: string): string {
+  const trimmed = (raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return DEFAULT_LOCAL_WORKER_URL;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?$/i.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  return `https://${trimmed}`;
+}
+
+export function initWorkerFromUrlQuery(): void {
+  if (typeof window === "undefined" || queryInitialized) return;
+  queryInitialized = true;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const paramUrl = params.get("worker");
+    const paramToken = params.get("token");
+    let mutated = false;
+    if (paramUrl && paramUrl.trim()) {
+      window.localStorage.setItem(STORAGE_URL_KEY, normalizeWorkerUrl(paramUrl));
+      params.delete("worker");
+      mutated = true;
+    }
+    if (paramToken && paramToken.trim()) {
+      window.localStorage.setItem(STORAGE_TOKEN_KEY, paramToken.trim());
+      params.delete("token");
+      mutated = true;
+    }
+    if (mutated) {
+      const qs = params.toString();
+      const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", cleanUrl);
+    }
+  } catch {
+    // ignore storage/history restrictions
+  }
+}
+
+export function getWorkerBaseUrl(): string {
+  const envDefault = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/+$/, "");
+  if (typeof window === "undefined") {
+    return envDefault || DEFAULT_LOCAL_WORKER_URL;
+  }
+  initWorkerFromUrlQuery();
+  try {
+    const stored = (window.localStorage.getItem(STORAGE_URL_KEY) || "").trim().replace(/\/+$/, "");
+    if (stored) return stored;
+  } catch {
+    // ignore storage errors
+  }
+  return envDefault || DEFAULT_LOCAL_WORKER_URL;
+}
+
+export function getWorkerToken(): string {
+  if (typeof window === "undefined") return "";
+  initWorkerFromUrlQuery();
+  try {
+    return (window.localStorage.getItem(STORAGE_TOKEN_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function setWorkerConfig(url: string, token?: string): string {
+  const normalized = normalizeWorkerUrl(url);
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(STORAGE_URL_KEY, normalized);
+      if (token !== undefined) {
+        const cleanTok = token.trim();
+        if (cleanTok) {
+          window.localStorage.setItem(STORAGE_TOKEN_KEY, cleanTok);
+        } else {
+          window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+        }
+      }
+      window.dispatchEvent(new CustomEvent(WORKER_CHANGED_EVENT, { detail: { url: normalized } }));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return normalized;
+}
+
+export function resetWorkerToLocal(): string {
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(STORAGE_URL_KEY);
+      window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+      window.dispatchEvent(
+        new CustomEvent(WORKER_CHANGED_EVENT, { detail: { url: DEFAULT_LOCAL_WORKER_URL } })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return DEFAULT_LOCAL_WORKER_URL;
+}
+
+export function isLocalWorkerUrl(url?: string): boolean {
+  const target = (url || getWorkerBaseUrl()).toLowerCase();
+  return target.includes("127.0.0.1") || target.includes("localhost");
+}

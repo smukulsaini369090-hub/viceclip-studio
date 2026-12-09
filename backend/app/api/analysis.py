@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.api.telemetry import broadcast_telemetry
 from app.core.gemini_brain import parse_manual_response
-from app.core.yt_extractor import normalize_video_id
+from app.core.yt_extractor import YouTubeAuthRequiredError, normalize_video_id
 from app.db.database import (
     cache_delete_video,
     cache_get_video,
@@ -46,6 +46,11 @@ async def analyze_video_endpoint(req: AnalyzeRequest) -> dict:
             telemetry_cb=broadcast_telemetry,
         )
         return {"success": True, **result}
+    except YouTubeAuthRequiredError as exc:
+        logger.warning("YouTube authentication/verification required for %s: %s", req.url, exc)
+        raise HTTPException(status_code=401, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         logger.exception("Analysis pipeline failed for %s: %s", req.url, exc)
         raise HTTPException(status_code=500, detail=str(exc))

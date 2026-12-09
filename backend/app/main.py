@@ -9,12 +9,14 @@ and monetization safety.
 from __future__ import annotations
 
 import logging
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.analysis import router as analysis_router
@@ -86,15 +88,38 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS: Allow local Next.js frontend, local networks, and Vercel deployments
+
+@app.middleware("http")
+async def _optional_worker_token_guard(request: Request, call_next):
+    """
+    When WORKER_ACCESS_TOKEN is configured (shared cloud worker deployments), protect
+    `/api/*` mutation/read routes while keeping health/status checks and CORS preflight open.
+    """
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    path = request.url.path
+    if path.startswith("/api/") and path not in ("/api/health", "/api/status"):
+        expected = (get_settings().worker_access_token or "").strip()
+        if expected:
+            auth_hdr = request.headers.get("authorization", "")
+            bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+            provided = (
+                request.headers.get("x-worker-token", "").strip()
+                or bearer
+                or request.query_params.get("token", "").strip()
+            )
+            if not provided or not secrets.compare_digest(provided, expected):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Worker access token required. Add it in Settings -> Editing Engine."},
+                )
+    return await call_next(request)
+
+
+# CORS: Allow local Next.js frontend, local networks, configurable origins, and Vercel deployments
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:8000",
-        "http://127.0.0.1:8000",
-    ],
+    allow_origins=get_settings().allowed_cors_origins,
     allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],

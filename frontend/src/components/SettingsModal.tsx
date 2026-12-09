@@ -10,9 +10,29 @@ import {
   AlertCircle,
   Loader2,
   Save,
+  ShieldCheck,
+  Upload,
+  Trash2,
+  Server,
+  Cloud,
+  Laptop,
 } from "lucide-react";
 import { GeminiTestResult, SettingsResponse, SystemStatus } from "@/types";
-import { getSettings, getSystemStatus, testGemini, updateSettings } from "@/lib/api";
+import {
+  getSettings,
+  getSystemStatus,
+  probeWorkerConnection,
+  testGemini,
+  updateSettings,
+} from "@/lib/api";
+import {
+  DEFAULT_LOCAL_WORKER_URL,
+  getWorkerBaseUrl,
+  getWorkerToken,
+  isLocalWorkerUrl,
+  resetWorkerToLocal,
+  setWorkerConfig,
+} from "@/lib/workerConfig";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -26,26 +46,69 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [apiKey, setApiKey] = useState("");
-  const [fastModel, setFastModel] = useState("gemini-4-hydrogen");
-  const [deepModel, setDeepModel] = useState("gemini-4-neon");
+  const [fastModel, setFastModel] = useState("gemini-3.5-flash-lite");
+  const [deepModel, setDeepModel] = useState("gemini-3.5-flash-lite");
+  const [cookiesBrowser, setCookiesBrowser] = useState("");
+  const [cookiesText, setCookiesText] = useState("");
+  const [cookiesConfigured, setCookiesConfigured] = useState(false);
+  const [workerUrl, setWorkerUrl] = useState(DEFAULT_LOCAL_WORKER_URL);
+  const [workerToken, setWorkerToken] = useState("");
+  const [workerStatusMsg, setWorkerStatusMsg] = useState<string | null>(null);
+  const [workerError, setWorkerError] = useState<string | null>(null);
+  const [isCheckingWorker, setIsCheckingWorker] = useState(false);
 
   const [testResult, setTestResult] = useState<GeminiTestResult | null>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
+      setSaveError(null);
+      setWorkerError(null);
+      setWorkerStatusMsg(null);
+      setWorkerUrl(getWorkerBaseUrl());
+      setWorkerToken(getWorkerToken());
       getSystemStatus().then(setStatus).catch(console.error);
       getSettings().then((res) => {
         setSettings(res);
         setFastModel(res.gemini_fast_model);
         setDeepModel(res.gemini_deep_model);
+        setCookiesConfigured(Boolean(res.youtube_cookies_set));
+        setCookiesBrowser(res.youtube_cookies_browser || "");
       }).catch(console.error);
     }
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const handleTestAndApplyWorker = async (targetUrl?: string, targetToken?: string) => {
+    const candidateUrl = (targetUrl ?? workerUrl).trim() || DEFAULT_LOCAL_WORKER_URL;
+    const candidateTok = targetToken ?? workerToken;
+    setIsCheckingWorker(true);
+    setWorkerError(null);
+    setWorkerStatusMsg(null);
+    try {
+      const st = await probeWorkerConnection(candidateUrl, candidateTok);
+      const savedUrl = setWorkerConfig(candidateUrl, candidateTok);
+      setWorkerUrl(savedUrl);
+      setStatus(st);
+      setWorkerStatusMsg(
+        `Connected (${st.worker_mode || (isLocalWorkerUrl(savedUrl) ? "local" : "cloud")} · ${st.encoder})`
+      );
+      const res = await getSettings();
+      setSettings(res);
+      setFastModel(res.gemini_fast_model);
+      setDeepModel(res.gemini_deep_model);
+      setCookiesConfigured(Boolean(res.youtube_cookies_set));
+      setCookiesBrowser(res.youtube_cookies_browser || "");
+    } catch (err: any) {
+      setWorkerError(err.message || "Could not reach worker endpoint.");
+    } finally {
+      setIsCheckingWorker(false);
+    }
+  };
 
   const handleTestConnection = async () => {
     setIsTesting(true);
@@ -63,19 +126,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleCookieFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsSaving(true);
+    setSaveError(null);
+    setSaveSuccess(false);
+    try {
+      const content = await file.text();
+      if (!content.trim()) {
+        setSaveError("Selected cookie file is empty.");
+        return;
+      }
+      await updateSettings({
+        ytdlp_cookies_browser: cookiesBrowser,
+        youtube_cookies_text: content,
+      });
+      setCookiesConfigured(true);
+      setCookiesText("");
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 2500);
+    } catch (err: any) {
+      setSaveError(err.message || "Could not validate uploaded cookies.txt.");
+    } finally {
+      setIsSaving(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleClearCookies = async () => {
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      await updateSettings({ clear_youtube_cookies: true });
+      setCookiesConfigured(false);
+      setCookiesBrowser("");
+      setCookiesText("");
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 2000);
+    } catch (err: any) {
+      setSaveError(err.message || "Failed to clear YouTube cookies.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleSaveSettings = async () => {
     setIsSaving(true);
     setSaveSuccess(false);
+    setSaveError(null);
     try {
       await updateSettings({
         gemini_api_key: apiKey.trim() || undefined,
         gemini_fast_model: fastModel,
         gemini_deep_model: deepModel,
+        ytdlp_cookies_browser: cookiesBrowser,
+        youtube_cookies_text: cookiesText.trim() || undefined,
       });
+      if (cookiesText.trim()) {
+        setCookiesConfigured(true);
+        setCookiesText("");
+      }
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save settings", err);
+      setSaveError(err.message || "Failed to save settings.");
     } finally {
       setIsSaving(false);
     }
@@ -112,6 +228,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Content */}
         <div className="py-4 space-y-5 overflow-y-auto flex-1">
+          {/* Editing Engine Connection (Cloud Worker vs Local PC) */}
+          <div className="bg-studio-950 border border-studio-800 p-4 rounded space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-mono text-studio-200 flex items-center gap-1.5 font-medium">
+                <Server className="w-3.5 h-3.5 text-tally-amber" />
+                <span>Editing engine worker (Cloud URL or Local PC):</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const local = resetWorkerToLocal();
+                    setWorkerUrl(local);
+                    setWorkerToken("");
+                    handleTestAndApplyWorker(local, "");
+                  }}
+                  className={`px-2 py-1 rounded text-[10px] font-mono border flex items-center gap-1 transition-colors ${
+                    isLocalWorkerUrl(workerUrl)
+                      ? "bg-studio-800 border-tally-amber/50 text-tally-amber"
+                      : "bg-studio-900 border-studio-700 text-studio-400 hover:text-white"
+                  }`}
+                >
+                  <Laptop className="w-3 h-3" />
+                  <span>Local PC</span>
+                </button>
+                <span className="px-2 py-1 rounded text-[10px] font-mono border bg-studio-900 border-studio-700 text-studio-300 flex items-center gap-1">
+                  <Cloud className="w-3 h-3 text-studio-400" />
+                  <span>{isLocalWorkerUrl(workerUrl) ? "Or paste Cloud URL" : "Cloud Active"}</span>
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="sm:col-span-2">
+                <input
+                  type="text"
+                  value={workerUrl}
+                  onChange={(e) => setWorkerUrl(e.target.value)}
+                  placeholder="https://your-gpu-worker.modal.run or http://127.0.0.1:8000"
+                  className="w-full bg-studio-900 border border-studio-800 focus:border-studio-600 rounded px-3 py-2 text-xs font-mono text-studio-100 placeholder-studio-500 outline-none"
+                />
+              </div>
+              <div>
+                <input
+                  type="password"
+                  value={workerToken}
+                  onChange={(e) => setWorkerToken(e.target.value)}
+                  placeholder="Access token (optional)"
+                  className="w-full bg-studio-900 border border-studio-800 focus:border-studio-600 rounded px-3 py-2 text-xs font-mono text-studio-100 placeholder-studio-500 outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => handleTestAndApplyWorker()}
+                disabled={isCheckingWorker}
+                className="px-3 py-1.5 rounded bg-studio-800 hover:bg-studio-700 border border-studio-700 text-xs font-mono text-studio-200 flex items-center gap-1.5 transition-colors disabled:opacity-50"
+              >
+                {isCheckingWorker ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5 text-tally-amber" />}
+                <span>Connect & verify worker</span>
+              </button>
+              <div className="text-[11px] font-mono">
+                {workerError ? (
+                  <span className="text-tally-red">{workerError}</span>
+                ) : (
+                  workerStatusMsg && <span className="text-tally-emerald">{workerStatusMsg}</span>
+                )}
+              </div>
+            </div>
+          </div>
+
           {/* Gemini API Key */}
           <div className="space-y-2">
             <label className="text-xs font-mono text-studio-300 flex items-center gap-1.5 font-medium">
@@ -193,6 +382,96 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
+          {/* YouTube Authentication (Sanctioned cookies.txt / Browser Session) */}
+          <div className="bg-studio-950 border border-studio-800 p-4 rounded space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="yt-browser-select"
+                className="text-xs font-mono text-studio-200 flex items-center gap-1.5 font-medium"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-tally-amber" />
+                <span>YouTube authentication (Anti-Bot Check):</span>
+              </label>
+              <span
+                className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                  cookiesConfigured || cookiesBrowser
+                    ? "bg-tally-emerald/10 border-tally-emerald/40 text-tally-emerald"
+                    : "bg-studio-900 border-studio-700 text-studio-400"
+                }`}
+              >
+                {cookiesConfigured
+                  ? "cookies.txt active"
+                  : cookiesBrowser
+                  ? `Browser: ${cookiesBrowser}`
+                  : "Unauthenticated"}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="yt-browser-select" className="text-[11px] font-mono text-studio-400 block mb-1">
+                  Browser profile (explicit selection):
+                </label>
+                <select
+                  id="yt-browser-select"
+                  value={cookiesBrowser}
+                  onChange={(e) => setCookiesBrowser(e.target.value)}
+                  className="w-full bg-studio-900 border border-studio-800 focus:border-studio-600 rounded px-2.5 py-2 text-xs font-mono text-studio-100 outline-none"
+                >
+                  <option value="">None (Default / cookies.txt only)</option>
+                  <option value="firefox">Firefox (works while open)</option>
+                  <option value="brave">Brave (close Brave before extract)</option>
+                  <option value="chrome">Chrome (close Chrome before extract)</option>
+                  <option value="edge">Edge (close Edge before extract)</option>
+                  <option value="opera">Opera</option>
+                  <option value="vivaldi">Vivaldi</option>
+                </select>
+              </div>
+
+              <div className="flex flex-col justify-end gap-1.5">
+                <div className="flex items-center gap-2">
+                  <label className="flex-1 cursor-pointer px-3 py-2 rounded bg-studio-800 hover:bg-studio-700 border border-studio-700 text-xs font-mono text-studio-200 flex items-center justify-center gap-1.5 transition-colors">
+                    <Upload className="w-3.5 h-3.5 text-tally-amber" />
+                    <span>Upload cookies.txt</span>
+                    <input type="file" accept=".txt" onChange={handleCookieFileUpload} className="hidden" />
+                  </label>
+                  {(cookiesConfigured || cookiesBrowser) && (
+                    <button
+                      type="button"
+                      onClick={handleClearCookies}
+                      disabled={isSaving}
+                      className="px-2.5 py-2 rounded bg-studio-900 hover:bg-tally-red/15 border border-studio-700 hover:border-tally-red/50 text-xs font-mono text-studio-300 hover:text-tally-red flex items-center gap-1 transition-colors"
+                      title="Remove saved YouTube cookies"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <textarea
+              rows={2}
+              value={cookiesText}
+              onChange={(e) => setCookiesText(e.target.value)}
+              placeholder={
+                cookiesConfigured
+                  ? "Local cookies.txt already saved (paste new Netscape cookies text here to replace)..."
+                  : "Or paste Netscape cookies.txt exported from your signed-in YouTube tab (# Netscape HTTP Cookie File)..."
+              }
+              className="w-full bg-studio-900 border border-studio-800 focus:border-studio-600 rounded px-3 py-2 text-[11px] font-mono text-studio-100 placeholder-studio-500 outline-none resize-y"
+            />
+            <p className="text-[11px] text-studio-500 leading-relaxed">
+              Stored locally only in git-ignored <span className="text-studio-300">cache/youtube_cookies.txt</span>. On Windows, exporting <span className="text-studio-300">cookies.txt</span> (e.g. via <span className="text-studio-300">Get cookies.txt LOCALLY</span>) works 100% reliably even while Brave/Chrome stay open.
+            </p>
+            {["brave", "chrome", "edge"].includes(cookiesBrowser) && !cookiesConfigured && (
+              <div className="p-2 rounded bg-tally-amber/10 border border-tally-amber/30 text-[11px] font-mono text-tally-amber leading-relaxed">
+                Windows locks & encrypts {cookiesBrowser} cookies while the browser is running. Upload <span className="underline">cookies.txt</span> above (recommended) or use Firefox if extraction returns an auth lock error.
+              </div>
+            )}
+          </div>
+
           {/* Hardware Diagnostics */}
           <div className="bg-studio-950 border border-studio-800 p-4 rounded space-y-2 text-xs font-mono">
             <div className="text-studio-200 font-medium flex items-center gap-1.5 mb-1">
@@ -223,9 +502,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="pt-3 border-t border-studio-800 flex items-center justify-between">
-          <div className="text-xs text-tally-emerald font-mono">
-            {saveSuccess && "Settings saved successfully."}
+        <div className="pt-3 border-t border-studio-800 flex items-center justify-between gap-2">
+          <div className="text-xs font-mono">
+            {saveError ? (
+              <span className="text-tally-red">{saveError}</span>
+            ) : (
+              saveSuccess && <span className="text-tally-emerald">Settings saved successfully.</span>
+            )}
           </div>
           <div className="flex gap-2">
             <button

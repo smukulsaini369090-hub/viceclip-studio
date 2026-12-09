@@ -135,6 +135,8 @@ export interface SystemStatus {
   encoder: string;
   python_version: string;
   workspace_dir: string;
+  worker_mode?: string;
+  auth_required?: boolean;
 }
 
 export interface GeminiTestResult {
@@ -154,6 +156,8 @@ export interface SettingsResponse {
   target_fps: number;
   caption_theme: string;
   output_dir: string;
+  youtube_cookies_set?: boolean;
+  youtube_cookies_browser?: string;
 }
 
 export interface RetentionVaultEntry {

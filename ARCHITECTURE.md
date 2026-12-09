@@ -1,9 +1,16 @@
 # ViceClip-Studio Architecture
 
 ## Stack & Ports
-- **Frontend:** Next.js `14.2`, React `18.3`, Tailwind CSS `3.4` (`frontend/`, port `:3000`).
-- **Backend:** FastAPI, Python `3.12` (`backend/`, `127.0.0.1:8000`, `.venv\Scripts\python.exe`).
+- **Frontend:** Next.js `14.2`, React `18.3`, Tailwind CSS `3.4` (`frontend/`, port `:3000`, hosted on Vercel or local `next start`).
+- **Backend:** FastAPI, Python `3.12` (`backend/`, `127.0.0.1:8000` local or HTTPS Cloud Docker/Modal worker).
 - **Database:** Async SQLite (`aiosqlite`, WAL mode) at `cache/viceclip_studio.db` (`Settings.db_path` in `backend/app/config.py`).
+
+## Dual Delivery Modes (Browser-Only Cloud + 1-Click Local PC)
+- **Cloud Worker Mode (`backend/Dockerfile`, `deploy/modal_app.py`, `render.yaml`, `docker-compose.yml`):**
+  - Parameterized Docker runtime (CUDA 12.4 GPU + CPU fallback) with `ffmpeg`, `nodejs` (`yt-dlp` JS runtime), persistent `/cache` & `/output` volumes, configurable `CORS_ORIGINS`, optional `WORKER_ACCESS_TOKEN` header auth, and serverless GPU scaling via `@modal.asgi_app()`.
+  - Runtime frontend worker switching (`frontend/src/lib/workerConfig.ts`, `?worker=` query param, `localStorage`, live SSE reconnect via `sse.ts`, and `SettingsModal` / onboarding connect banner in `page.tsx`).
+- **1-Click Local PC Mode (`setup.bat`, `setup.ps1`, `start.bat`, `setup.sh`, `start.sh`, `scripts/build_portable.ps1`):**
+  - Automated dependency installation via Windows `winget` (Python 3.12, Node.js LTS, Gyan FFmpeg) and macOS/Linux (`brew` / `apt`), automatic NVIDIA CUDA vs CPU PyTorch & Whisper detection (`cuda`/`int8_float16` vs `cpu`/`int8`), production Next.js prebuild, Desktop shortcut, and portable zip builder.
 
 ## 4-Pass Pipeline & Hardware Rules
 1. **Pass 1 (Ingest):** `yt-dlp` extraction (`node` JS runtime + preferred `avc1`), concurrent CUDA `faster-whisper` (subword-merged word tokens) + vectorized `librosa`/`scipy` audio & OpenCV visual spikes.

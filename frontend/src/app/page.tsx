@@ -29,17 +29,41 @@ import {
   getCachedVideo,
   getClipMediaUrls,
   getSystemStatus,
+  probeWorkerConnection,
   renderClip,
   resolveMediaUrl,
 } from "@/lib/api";
 import { useTelemetry } from "@/lib/sse";
-import { Film, Sparkles, Layers, AlertTriangle, CheckCircle2, X, Eye, Download } from "lucide-react";
+import {
+  DEFAULT_LOCAL_WORKER_URL,
+  getWorkerBaseUrl,
+  getWorkerToken,
+  setWorkerConfig,
+  WORKER_CHANGED_EVENT,
+} from "@/lib/workerConfig";
+import {
+  Film,
+  Sparkles,
+  Layers,
+  AlertTriangle,
+  CheckCircle2,
+  X,
+  Eye,
+  Download,
+  Cloud,
+  Laptop,
+  Loader2,
+} from "lucide-react";
 
 export default function StudioPage() {
   const { telemetry, isConnected } = useTelemetry();
 
-  // Hardware Status
+  // Hardware Status & Worker Onboarding
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
+  const [showOnboarding, setShowOnboarding] = useState(true);
+  const [cloudUrlInput, setCloudUrlInput] = useState("");
+  const [cloudTokenInput, setCloudTokenInput] = useState("");
+  const [isConnectingWorker, setIsConnectingWorker] = useState(false);
 
   // In-app Notifications
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -134,9 +158,11 @@ export default function StudioPage() {
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, []);
 
-  // Hardware Capability Check (initial + automatic refresh whenever backend comes online)
+  // Hardware Capability Check (initial + automatic refresh whenever backend comes online or worker changes)
   useEffect(() => {
     let active = true;
+    setCloudUrlInput(getWorkerBaseUrl());
+    setCloudTokenInput(getWorkerToken());
     const fetchStatus = () => {
       getSystemStatus()
         .then((res) => {
@@ -147,10 +173,28 @@ export default function StudioPage() {
         });
     };
     fetchStatus();
+    window.addEventListener(WORKER_CHANGED_EVENT, fetchStatus);
     return () => {
       active = false;
+      window.removeEventListener(WORKER_CHANGED_EVENT, fetchStatus);
     };
   }, [isConnected]);
+
+  const handleQuickConnectWorker = async (targetUrl: string, targetToken?: string) => {
+    const cleanUrl = targetUrl.trim() || DEFAULT_LOCAL_WORKER_URL;
+    setIsConnectingWorker(true);
+    setErrorMessage(null);
+    try {
+      const st = await probeWorkerConnection(cleanUrl, targetToken);
+      setWorkerConfig(cleanUrl, targetToken);
+      setSystemStatus(st);
+      setSuccessMessage(`Connected to ${st.worker_mode || "editing"} worker (${st.encoder})`);
+    } catch (err: any) {
+      setErrorMessage(err.message || "Could not reach worker endpoint.");
+    } finally {
+      setIsConnectingWorker(false);
+    }
+  };
 
   // Analyze Video Pipeline Action
   const handleAnalyze = async () => {
@@ -297,23 +341,119 @@ export default function StudioPage() {
         onOpenRetentionVault={() => openOverlay("vault")}
         onOpenCache={() => openOverlay("cache")}
         onOpenShortcuts={() => openOverlay("shortcuts")}
+        onWorkerNotice={(msg) => setSuccessMessage(msg)}
       />
 
       {/* Main Studio Viewport */}
       <main className="flex-1 max-w-[1600px] w-full mx-auto p-4 sm:p-6 space-y-6">
+        {/* Dual-Mode Onboarding Banner when no Editing Engine is reachable */}
+        {!isConnected && !systemStatus && showOnboarding && (
+          <div className="bg-studio-900 border border-tally-amber/40 rounded-xl p-4 sm:p-5 space-y-4 shadow-studio-card">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-medium text-studio-100 flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-tally-amber" />
+                  <span>Connect an Editing Engine (Browser Cloud Worker or 1-Click Local PC)</span>
+                </h2>
+                <p className="text-xs text-studio-400 mt-1">
+                  Use a hosted Cloud GPU/Docker worker straight in your browser with zero installs, or run free locally on Windows/macOS/Linux.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOnboarding(false)}
+                aria-label="Dismiss setup banner"
+                className="p-1 text-studio-400 hover:text-white rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Option A: Connect Cloud Worker URL */}
+              <div className="bg-studio-950 border border-studio-800 rounded-lg p-3.5 space-y-2.5">
+                <div className="text-xs font-mono text-tally-amber font-medium flex items-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>Option 1 · Browser-Only Cloud Worker</span>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={cloudUrlInput}
+                    onChange={(e) => setCloudUrlInput(e.target.value)}
+                    placeholder="https://your-worker.modal.run"
+                    className="flex-1 bg-studio-900 border border-studio-800 focus:border-studio-600 rounded px-3 py-1.5 text-xs font-mono text-studio-100 placeholder-studio-500 outline-none"
+                  />
+                  <input
+                    type="password"
+                    value={cloudTokenInput}
+                    onChange={(e) => setCloudTokenInput(e.target.value)}
+                    placeholder="Token (optional)"
+                    className="sm:w-36 bg-studio-900 border border-studio-800 focus:border-studio-600 rounded px-3 py-1.5 text-xs font-mono text-studio-100 placeholder-studio-500 outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={isConnectingWorker}
+                    onClick={() => handleQuickConnectWorker(cloudUrlInput, cloudTokenInput)}
+                    className="px-3 py-1.5 rounded bg-tally-amber hover:bg-amber-400 text-studio-950 font-mono text-xs font-semibold flex items-center justify-center gap-1.5 btn-tactile whitespace-nowrap"
+                  >
+                    {isConnectingWorker && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Connect</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Option B: 1-Click Local PC Setup */}
+              <div className="bg-studio-950 border border-studio-800 rounded-lg p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono text-tally-emerald font-medium flex items-center gap-1.5">
+                    <Laptop className="w-3.5 h-3.5" />
+                    <span>Option 2 · Free 1-Click Local PC Engine (Win / Mac / Linux)</span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isConnectingWorker}
+                    onClick={() => handleQuickConnectWorker(DEFAULT_LOCAL_WORKER_URL, "")}
+                    className="px-2.5 py-1 rounded bg-studio-800 hover:bg-studio-700 border border-studio-700 text-[11px] font-mono text-studio-200 whitespace-nowrap"
+                  >
+                    Retry 127.0.0.1:8000
+                  </button>
+                </div>
+                <p className="text-[11px] font-mono text-studio-400 leading-relaxed">
+                  Windows: run <span className="text-studio-200">setup.bat</span> then <span className="text-studio-200">start.bat</span> (auto-installs Python, Node & FFmpeg via winget; works on NVIDIA GPU or CPU). Mac/Linux: <span className="text-studio-200">./setup.sh &amp;&amp; ./start.sh</span>.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
         {/* In-app Notification Banners */}
         {errorMessage && (
-          <div className="flex items-center justify-between p-3 bg-studio-900 border border-tally-red/40 text-tally-red rounded text-xs font-mono">
-            <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-studio-900 border border-tally-red/40 text-tally-red rounded text-xs font-mono">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <AlertTriangle className="w-4 h-4 text-tally-red shrink-0" />
-              <span>{errorMessage}</span>
+              <span className="break-words">{errorMessage}</span>
             </div>
-            <button
-              onClick={() => setErrorMessage(null)}
-              className="p-1 hover:text-white rounded transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {(errorMessage.includes("Settings") ||
+                errorMessage.toLowerCase().includes("cookie") ||
+                errorMessage.toLowerCase().includes("sign-in") ||
+                errorMessage.toLowerCase().includes("not a bot")) && (
+                <button
+                  type="button"
+                  onClick={() => openOverlay("settings")}
+                  className="px-2.5 py-1 rounded bg-tally-amber hover:bg-amber-400 text-studio-950 font-semibold text-[11px] transition-colors btn-tactile"
+                >
+                  Open Settings
+                </button>
+              )}
+              <button
+                onClick={() => setErrorMessage(null)}
+                aria-label="Dismiss error"
+                className="p-1 hover:text-white rounded transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         )}
 

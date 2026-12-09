@@ -11,9 +11,18 @@ import {
   TrimAdjustment,
   UploadKit,
 } from "@/types";
+import { getWorkerBaseUrl, getWorkerToken, normalizeWorkerUrl } from "@/lib/workerConfig";
 
-const BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== "undefined" ? "http://127.0.0.1:8000" : "");
-export const API_BASE_URL = BASE_URL;
+export function getApiBaseUrl(): string {
+  return getWorkerBaseUrl();
+}
+
+function appendTokenQuery(url: string): string {
+  const tok = getWorkerToken();
+  if (!tok || !url) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}token=${encodeURIComponent(tok)}`;
+}
 
 export function resolveMediaUrl(pathOrUrl?: string | null): string {
   if (!pathOrUrl) return "";
@@ -21,7 +30,7 @@ export function resolveMediaUrl(pathOrUrl?: string | null): string {
     return pathOrUrl;
   }
   const normalized = pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`;
-  return `${BASE_URL}${normalized}`;
+  return `${getWorkerBaseUrl()}${normalized}`;
 }
 
 export interface ClipMediaUrls {
@@ -77,18 +86,20 @@ export function getClipMediaUrls(
   return {
     previewAUrl: resolveMediaUrl(rawPreviewA),
     previewBUrl: resolveMediaUrl(rawPreviewB),
-    downloadAUrl: resolveMediaUrl(rawDownloadA),
-    downloadBUrl: resolveMediaUrl(rawDownloadB),
+    downloadAUrl: appendTokenQuery(resolveMediaUrl(rawDownloadA)),
+    downloadBUrl: appendTokenQuery(resolveMediaUrl(rawDownloadB)),
     coverUrl: resolveMediaUrl(rawCover),
-    coverDownloadUrl: resolveMediaUrl(rawCoverDownload),
+    coverDownloadUrl: appendTokenQuery(resolveMediaUrl(rawCoverDownload)),
   };
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const url = `${BASE_URL}${path}`;
-  const headers = {
+  const url = `${getWorkerBaseUrl()}${path}`;
+  const tok = getWorkerToken();
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    ...(options.headers || {}),
+    ...(tok ? { "X-Worker-Token": tok } : {}),
+    ...((options.headers as Record<string, string>) || {}),
   };
 
   const res = await fetch(url, { ...options, headers });
@@ -264,11 +275,41 @@ export async function getSystemStatus(): Promise<SystemStatus> {
   return request("/api/status");
 }
 
+export async function probeWorkerConnection(rawUrl: string, token?: string): Promise<SystemStatus> {
+  const base = normalizeWorkerUrl(rawUrl);
+  const res = await fetch(`${base}/api/status`, { method: "GET" });
+  if (!res.ok) {
+    throw new Error(`Worker status check failed (${res.status})`);
+  }
+  const status: SystemStatus = await res.json();
+  if (status.auth_required) {
+    const cleanTok = (token || "").trim();
+    if (!cleanTok) {
+      throw new Error("This Cloud Worker requires an access token. Enter Worker Access Token.");
+    }
+    const authRes = await fetch(`${base}/api/settings`, {
+      method: "GET",
+      headers: { "X-Worker-Token": cleanTok },
+    });
+    if (!authRes.ok) {
+      throw new Error("Worker access token rejected (401). Check your token.");
+    }
+  }
+  return status;
+}
+
 export async function getSettings(): Promise<SettingsResponse> {
   return request("/api/settings");
 }
 
-export async function updateSettings(settings: Partial<SettingsResponse> & { gemini_api_key?: string }): Promise<{ success: boolean; message: string }> {
+export async function updateSettings(
+  settings: Partial<SettingsResponse> & {
+    gemini_api_key?: string;
+    youtube_cookies_text?: string;
+    ytdlp_cookies_browser?: string;
+    clear_youtube_cookies?: boolean;
+  }
+): Promise<{ success: boolean; message: string }> {
   return request("/api/settings", {
     method: "POST",
     body: JSON.stringify(settings),
@@ -279,7 +320,10 @@ export async function testGemini(): Promise<GeminiTestResult> {
   return request("/api/gemini/test");
 }
 
-export async function openOutputFolder(videoId?: string, clipId?: string): Promise<{ success: boolean; path: string }> {
+export async function openOutputFolder(
+  videoId?: string,
+  clipId?: string
+): Promise<{ success: boolean; hosted?: boolean; path: string; message?: string }> {
   return request("/api/open-output-folder", {
     method: "POST",
     body: JSON.stringify({ video_id: videoId, clip_id: clipId }),

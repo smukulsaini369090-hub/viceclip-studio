@@ -1,60 +1,34 @@
 @echo off
-REM ═══════════════════════════════════════════════════════════════════════════════
-REM  VICECLIP STUDIO — 1-Click Setup Launcher
-REM  Initializes Python venv, PyTorch CUDA 12.4, requirements, default audio assets,
-REM  and Next.js dependencies.
-REM ═══════════════════════════════════════════════════════════════════════════════
+REM ===============================================================================
+REM  VICECLIP STUDIO — Zero-Prereq 1-Click Windows Installer
+REM  Automatically installs missing Python 3.12, Node.js LTS & FFmpeg via winget,
+REM  initializes .venv (CUDA or CPU), builds production UI & creates Desktop shortcut.
+REM ===============================================================================
 
-title VICECLIP STUDIO — Installer
+title VICECLIP STUDIO — 1-Click Installer
 cd /d "%~dp0"
 
 echo.
 echo   ================================================================
-echo     ██╗   ██╗██╗ ██████╗███████╗ ██████╗██╗     ██╗██████╗
-echo     ██║   ██║██║██╔════╝██╔════╝██╔════╝██║     ██║██╔══██╗
-echo     ██║   ██║██║██║     █████╗  ██║     ██║     ██║██████╔╝
-echo     ╚██╗ ██╔╝██║██║     ██╔══╝  ██║     ██║     ██║██╔═══╝
-echo      ╚████╔╝ ██║╚██████╗███████╗╚██████╗███████╗██║██║
-echo       ╚═══╝  ╚═╝ ╚═════╝╚══════╝ ╚═════╝╚══════╝╚═╝╚═╝
-echo                 I   N   S   T   A   L   L   E   R
+echo     VICECLIP STUDIO — UNIVERSAL 1-CLICK WINDOWS INSTALLER
 echo   ================================================================
 echo.
-
-where python >nul 2>&1
-if %errorlevel% neq 0 (
-    echo   [ERROR] Python is not installed or not in PATH!
-    echo   Please install Python 3.11 or 3.12 from https://www.python.org/
-    echo   (Make sure to check "Add Python to PATH" during installation)
-    echo.
-    pause
-    exit /b 1
-)
-
-where node >nul 2>&1
-if %errorlevel% neq 0 (
-    echo   [ERROR] Node.js is not installed or not in PATH!
-    echo   Please install Node.js (v18+) from https://nodejs.org/
-    echo.
-    pause
-    exit /b 1
-)
-
-echo   Starting full environment setup via PowerShell...
+echo   Starting automated setup (will auto-install missing tools)...
 echo.
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup.ps1"
 
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup.ps1"
 if %errorlevel% neq 0 (
     echo.
-    echo   [ERROR] Setup encountered an issue. See details above.
+    echo   [ERROR] Setup encountered an issue. Review the message above.
     pause
     exit /b %errorlevel%
 )
 
 echo.
 echo   ================================================================
-echo     SETUP COMPLETE! You can now start the studio:
-echo       1. Double-click "start.bat"
-echo       2. Your browser will open at http://localhost:3000
+echo     SETUP COMPLETE! Launching is now 1 click:
+echo       * Double-click "ViceClip Studio" on your Desktop (or start.bat)
+echo       * Studio opens at http://localhost:3000
 echo   ================================================================
 echo.
 pause
