@@ -37,6 +37,7 @@ from app.core.vision_zoom import detect_easter_egg_coordinates
 from app.core.vram_manager import get_vram_manager
 from app.core.yt_extractor import extract_video, normalize_video_id
 from app.db.database import (
+    build_clip_media_urls,
     cache_get_video,
     cache_upsert_video,
     clips_get_by_video,
@@ -493,6 +494,13 @@ async def run_render_pipeline(
 
     await _emit(telemetry_cb, "complete", "Clip Exported Successfully", 100.0, f"Render finished: {Path(render_result.variant_a_path).name}")
 
+    media_urls = build_clip_media_urls(
+        video_id,
+        render_result.variant_a_path,
+        render_result.variant_b_path or "",
+        render_result.cover_image_path,
+    )
+
     return {
         "clip_id": clip_id,
         "status": "completed",
@@ -501,4 +509,5 @@ async def run_render_pipeline(
         "cover_image_path": render_result.cover_image_path,
         "duration_sec": render_result.duration_sec,
         "encoder_used": render_result.encoder_used,
+        **media_urls,
     }

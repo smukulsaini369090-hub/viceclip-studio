@@ -13,6 +13,7 @@ import { SettingsModal } from "@/components/SettingsModal";
 import { SmartCacheSidebar } from "@/components/SmartCacheSidebar";
 import { TelemetryBar } from "@/components/TelemetryBar";
 import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
+import { ShortPreviewModal } from "@/components/ShortPreviewModal";
 
 import {
   AudioSpike,
@@ -26,11 +27,13 @@ import {
 import {
   analyzeVideo,
   getCachedVideo,
+  getClipMediaUrls,
   getSystemStatus,
   renderClip,
+  resolveMediaUrl,
 } from "@/lib/api";
 import { useTelemetry } from "@/lib/sse";
-import { Film, Sparkles, Layers, AlertTriangle, CheckCircle2, X } from "lucide-react";
+import { Film, Sparkles, Layers, AlertTriangle, CheckCircle2, X, Eye, Download } from "lucide-react";
 
 export default function StudioPage() {
   const { telemetry, isConnected } = useTelemetry();
@@ -79,6 +82,8 @@ export default function StudioPage() {
   const [isCacheOpen, setIsCacheOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [uploadKitClip, setUploadKitClip] = useState<ClipCandidate | null>(null);
+  const [previewClip, setPreviewClip] = useState<ClipCandidate | null>(null);
+  const [lastRenderedClip, setLastRenderedClip] = useState<ClipCandidate | null>(null);
 
   const closeAllOverlays = () => {
     setIsSettingsOpen(false);
@@ -87,6 +92,7 @@ export default function StudioPage() {
     setIsCacheOpen(false);
     setIsShortcutsOpen(false);
     setUploadKitClip(null);
+    setPreviewClip(null);
   };
 
   const openOverlay = (target: "settings" | "batch" | "vault" | "cache" | "shortcuts") => {
@@ -144,6 +150,7 @@ export default function StudioPage() {
     setManualPrompt(null);
     setErrorMessage(null);
     setSuccessMessage(null);
+    setLastRenderedClip(null);
     try {
       const res = await analyzeVideo(url, settings);
       setActiveVideoId(res.video_id);
@@ -162,7 +169,7 @@ export default function StudioPage() {
       setManualPrompt(res.manual_prompt || null);
 
       // Set HTML5 video stream URL from static server mount
-      setVideoSrc(`http://127.0.0.1:8000/cache/${res.video_id}/${res.video_id}.mp4`);
+      setVideoSrc(resolveMediaUrl(`/cache/${res.video_id}/${res.video_id}.mp4`));
 
       // Load signal details if available
       const cached = await getCachedVideo(res.video_id);
@@ -194,7 +201,8 @@ export default function StudioPage() {
       setActiveVideoId(videoId);
       setVideoTitle(res.video.title || videoId);
       setDurationSec(res.video.duration_sec || 0);
-      setVideoSrc(`http://127.0.0.1:8000/cache/${videoId}/${videoId}.mp4`);
+      setVideoSrc(resolveMediaUrl(`/cache/${videoId}/${videoId}.mp4`));
+      setLastRenderedClip(null);
       setClips(res.clips || []);
       setActiveClip(res.clips && res.clips.length > 0 ? res.clips[0] : null);
       setSuccessMessage(`Loaded ${res.video.title || videoId} from Smart Cache (${res.clips.length} clips)`);
@@ -226,19 +234,26 @@ export default function StudioPage() {
       );
 
       // Update clip status in state
+      const updatedClip: ClipCandidate = {
+        ...clip,
+        video_id: activeVideoId,
+        status: "completed",
+        output_path_a: res.variant_a_path,
+        output_path_b: res.variant_b_path || undefined,
+        cover_path: res.cover_image_path,
+        variant_a_url: res.variant_a_url || null,
+        variant_b_url: res.variant_b_url || null,
+        variant_a_download_url: res.variant_a_download_url || null,
+        variant_b_download_url: res.variant_b_download_url || null,
+        cover_image_url: res.cover_image_url || null,
+      };
       setClips((prev) =>
-        prev.map((c) =>
-          c.clip_id === clip.clip_id
-            ? {
-                ...c,
-                status: "completed",
-                output_path_a: res.variant_a_path,
-                output_path_b: res.variant_b_path || undefined,
-                cover_path: res.cover_image_path,
-              }
-            : c
-        )
+        prev.map((c) => (c.clip_id === clip.clip_id ? updatedClip : c))
       );
+      if (activeClip?.clip_id === clip.clip_id) {
+        setActiveClip(updatedClip);
+      }
+      setLastRenderedClip(updatedClip);
       setSuccessMessage(`Clip '${clip.title_hook}' rendered via ${res.encoder_used || "NVENC"}!`);
     } catch (err: any) {
       console.error("Render failed", err);
@@ -294,17 +309,48 @@ export default function StudioPage() {
         )}
 
         {successMessage && (
-          <div className="flex items-center justify-between p-3 bg-studio-900 border border-tally-emerald/40 text-tally-emerald rounded text-xs font-mono">
-            <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-studio-900 border border-tally-emerald/40 text-tally-emerald rounded text-xs font-mono">
+            <div className="flex items-center gap-2.5 min-w-0">
               <CheckCircle2 className="w-4 h-4 text-tally-emerald shrink-0" />
-              <span>{successMessage}</span>
+              <span className="truncate">{successMessage}</span>
             </div>
-            <button
-              onClick={() => setSuccessMessage(null)}
-              className="p-1 hover:text-white rounded transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              {lastRenderedClip && (() => {
+                const media = getClipMediaUrls(lastRenderedClip, activeVideoId);
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeAllOverlays();
+                        setPreviewClip(lastRenderedClip);
+                      }}
+                      className="px-2.5 py-1 min-h-[32px] rounded bg-tally-amber hover:bg-amber-400 text-studio-950 font-semibold flex items-center gap-1.5 transition-all btn-tactile"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Preview short</span>
+                    </button>
+                    {media.downloadAUrl && (
+                      <a
+                        href={media.downloadAUrl}
+                        download={`${lastRenderedClip.clip_id}_variant_A.mp4`}
+                        className="px-2.5 py-1 min-h-[32px] rounded bg-tally-emerald hover:bg-emerald-400 text-studio-950 font-semibold flex items-center gap-1.5 transition-all btn-tactile"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download MP4</span>
+                      </a>
+                    )}
+                  </>
+                );
+              })()}
+              <button
+                onClick={() => setSuccessMessage(null)}
+                aria-label="Dismiss notification"
+                className="p-1 hover:text-white rounded transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -399,10 +445,15 @@ export default function StudioPage() {
                 <ClipCandidateCard
                   key={clip.clip_id || idx}
                   clip={clip}
+                  videoId={activeVideoId}
                   index={idx}
                   isActive={activeClip?.clip_id === clip.clip_id}
                   onSelect={() => setActiveClip(clip)}
                   onRender={() => handleRenderClip(clip)}
+                  onPreview={() => {
+                    closeAllOverlays();
+                    setPreviewClip(clip);
+                  }}
                   onOpenUploadKit={() => {
                     closeAllOverlays();
                     setUploadKitClip(clip);
@@ -431,6 +482,19 @@ export default function StudioPage() {
         clip={uploadKitClip}
         videoId={activeVideoId}
         onClose={() => setUploadKitClip(null)}
+        onPreviewShort={(targetClip) => {
+          closeAllOverlays();
+          setPreviewClip(targetClip);
+        }}
+      />
+      <ShortPreviewModal
+        clip={previewClip}
+        videoId={activeVideoId}
+        onClose={() => setPreviewClip(null)}
+        onOpenUploadKit={(targetClip) => {
+          closeAllOverlays();
+          setUploadKitClip(targetClip);
+        }}
       />
       <KeyboardShortcutsModal
         isOpen={isShortcutsOpen}

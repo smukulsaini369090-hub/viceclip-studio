@@ -8,18 +8,27 @@ with custom crop overrides, trim adjustments, and dual-hook variants.
 from __future__ import annotations
 
 import logging
+import re
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.api.telemetry import broadcast_telemetry
+from app.config import get_settings
+from app.db.database import build_clip_media_urls
 from app.db.models import CropOverride, RenderSettings, TrimAdjustment
 from app.services.pipeline import run_render_pipeline
 
 logger = logging.getLogger("viceclip.api.render")
 
 router = APIRouter(prefix="/api/render", tags=["Render"])
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(?:mp4|png|jpg)$", re.IGNORECASE)
 
 
 class RenderClipRequest(BaseModel):
@@ -88,3 +97,89 @@ async def render_multiple_endpoint(req: RenderMultipleRequest) -> dict:
         "results": results,
         "errors": errors,
     }
+
+
+@router.get("/download/{video_id}/{filename}")
+async def download_rendered_media(
+    video_id: str,
+    filename: str,
+    inline: bool = Query(False, description="Serve inline for browser video/image preview instead of attachment download"),
+) -> FileResponse:
+    """
+    Streams or triggers a direct browser download for a rendered Short MP4 or cover PNG.
+    Enforces strict single-segment path confinement under ``output/clips/<video_id>/``.
+    """
+    if not _SAFE_ID_RE.match(video_id) or not _SAFE_FILENAME_RE.match(filename):
+        raise HTTPException(status_code=400, detail="Invalid media identifier")
+
+    cfg = get_settings()
+    clips_root = (Path(cfg.output_dir).resolve() / "clips" / video_id).resolve()
+    target = (clips_root / filename).resolve()
+
+    if not target.is_relative_to(clips_root):
+        raise HTTPException(status_code=400, detail="Invalid media path")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Rendered file not found: {filename}")
+
+    ext = target.suffix.lower()
+    if ext == ".mp4":
+        media_type = "video/mp4"
+    elif ext == ".png":
+        media_type = "image/png"
+    else:
+        media_type = "image/jpeg"
+
+    return FileResponse(
+        path=str(target),
+        media_type=media_type,
+        filename=target.name,
+        content_disposition_type="inline" if inline else "attachment",
+    )
+
+
+@router.get("/outputs")
+async def list_rendered_outputs(
+    video_id: Optional[str] = Query(None, description="Optional YouTube video ID filter"),
+) -> dict:
+    """Lists rendered 1080x1920 Short MP4 outputs with browser preview and download URLs."""
+    cfg = get_settings()
+    clips_base = (Path(cfg.output_dir).resolve() / "clips").resolve()
+    if not clips_base.is_dir():
+        return {"success": True, "count": 0, "outputs": []}
+
+    if video_id is not None and not _SAFE_ID_RE.match(video_id):
+        raise HTTPException(status_code=400, detail="Invalid video_id")
+
+    target_dirs = (
+        [clips_base / video_id]
+        if video_id
+        else [d for d in clips_base.iterdir() if d.is_dir() and _SAFE_ID_RE.match(d.name)]
+    )
+
+    items: list[dict] = []
+    for vid_dir in target_dirs:
+        if not vid_dir.is_dir():
+            continue
+        vid = vid_dir.name
+        for file_a in vid_dir.glob("*_variant_A.mp4"):
+            clip_id = file_a.name[: -len("_variant_A.mp4")]
+            file_b = vid_dir / f"{clip_id}_variant_B.mp4"
+            file_cover = vid_dir / f"{clip_id}_cover.png"
+            stat_a = file_a.stat()
+            urls = build_clip_media_urls(
+                vid,
+                str(file_a),
+                str(file_b) if file_b.is_file() else "",
+                str(file_cover) if file_cover.is_file() else "",
+            )
+            items.append({
+                "video_id": vid,
+                "clip_id": clip_id,
+                "size_mb": round(stat_a.st_size / (1024 * 1024), 2),
+                "has_variant_b": file_b.is_file(),
+                "modified_at": datetime.fromtimestamp(stat_a.st_mtime, tz=timezone.utc).isoformat(),
+                **urls,
+            })
+
+    items.sort(key=lambda x: x["modified_at"], reverse=True)
+    return {"success": True, "count": len(items), "outputs": items}

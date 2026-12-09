@@ -13,6 +13,76 @@ import {
 } from "@/types";
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== "undefined" ? "http://127.0.0.1:8000" : "");
+export const API_BASE_URL = BASE_URL;
+
+export function resolveMediaUrl(pathOrUrl?: string | null): string {
+  if (!pathOrUrl) return "";
+  if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) {
+    return pathOrUrl;
+  }
+  const normalized = pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`;
+  return `${BASE_URL}${normalized}`;
+}
+
+export interface ClipMediaUrls {
+  previewAUrl: string;
+  previewBUrl: string;
+  downloadAUrl: string;
+  downloadBUrl: string;
+  coverUrl: string;
+  coverDownloadUrl: string;
+}
+
+export function getClipMediaUrls(
+  clip: Pick<
+    ClipCandidate,
+    | "clip_id"
+    | "video_id"
+    | "output_path_a"
+    | "output_path_b"
+    | "cover_path"
+    | "variant_a_url"
+    | "variant_b_url"
+    | "variant_a_download_url"
+    | "variant_b_download_url"
+    | "cover_image_url"
+  >,
+  fallbackVideoId?: string | null
+): ClipMediaUrls {
+  const vid = clip.video_id || fallbackVideoId || "";
+  const isCompleted = Boolean(clip.variant_a_url || clip.output_path_a);
+  const canDerive = Boolean(vid && clip.clip_id && isCompleted);
+
+  const rawPreviewA =
+    clip.variant_a_url || (canDerive ? `/output/clips/${vid}/${clip.clip_id}_variant_A.mp4` : "");
+  const rawPreviewB =
+    clip.variant_b_url ||
+    (vid && clip.clip_id && clip.output_path_b ? `/output/clips/${vid}/${clip.clip_id}_variant_B.mp4` : "");
+  const rawDownloadA =
+    clip.variant_a_download_url ||
+    (canDerive ? `/api/render/download/${vid}/${clip.clip_id}_variant_A.mp4` : "");
+  const rawDownloadB =
+    clip.variant_b_download_url ||
+    (vid && clip.clip_id && (clip.output_path_b || clip.variant_b_url)
+      ? `/api/render/download/${vid}/${clip.clip_id}_variant_B.mp4`
+      : "");
+  const rawCover =
+    clip.cover_image_url ||
+    (vid && clip.clip_id && clip.cover_path ? `/output/clips/${vid}/${clip.clip_id}_cover.png` : "");
+  const rawCoverDownload =
+    vid && clip.clip_id && (clip.cover_image_url || clip.cover_path)
+      ? `/api/render/download/${vid}/${clip.clip_id}_cover.png`
+      : "";
+
+  return {
+    previewAUrl: resolveMediaUrl(rawPreviewA),
+    previewBUrl: resolveMediaUrl(rawPreviewB),
+    downloadAUrl: resolveMediaUrl(rawDownloadA),
+    downloadBUrl: resolveMediaUrl(rawDownloadB),
+    coverUrl: resolveMediaUrl(rawCover),
+    coverDownloadUrl: resolveMediaUrl(rawCoverDownload),
+  };
+}
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const url = `${BASE_URL}${path}`;
@@ -108,6 +178,11 @@ export async function renderClip(
   cover_image_path: string;
   duration_sec: number;
   encoder_used: string;
+  variant_a_url?: string | null;
+  variant_b_url?: string | null;
+  variant_a_download_url?: string | null;
+  variant_b_download_url?: string | null;
+  cover_image_url?: string | null;
 }> {
   return request("/api/render/clip", {
     method: "POST",
@@ -221,6 +296,26 @@ export async function getUploadKit(clipId: string): Promise<{
   output_path_b?: string;
 }> {
   return request(`/api/upload-kit/${encodeURIComponent(clipId)}`);
+}
+
+export async function listRenderedOutputs(videoId?: string): Promise<{
+  success: boolean;
+  count: number;
+  outputs: Array<{
+    video_id: string;
+    clip_id: string;
+    size_mb: number;
+    has_variant_b: boolean;
+    modified_at: string;
+    variant_a_url?: string | null;
+    variant_b_url?: string | null;
+    variant_a_download_url?: string | null;
+    variant_b_download_url?: string | null;
+    cover_image_url?: string | null;
+  }>;
+}> {
+  const qs = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
+  return request(`/api/render/outputs${qs}`);
 }
 
 export async function updateUploadKit(clipId: string, kit: UploadKit): Promise<{ success: boolean; message: string }> {

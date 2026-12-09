@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from app.config import get_settings
 from app.core.gemini_brain import test_gemini_connection
 from app.core.vram_manager import get_vram_usage_mb
-from app.db.database import get_db
+from app.db.database import build_clip_media_urls, get_db
 from app.db.models import (
     GeminiTestResult,
     SettingsResponse,
@@ -163,14 +163,20 @@ async def get_upload_kit_endpoint(clip_id: str) -> dict:
     else:
         kit_data = {}
 
+    vid = str(clip.get("video_id", "") or "")
+    out_a = str(clip.get("output_path_a", "") or "")
+    out_b = str(clip.get("output_path_b", "") or "")
+    cover = str(clip.get("cover_path", "") or "")
+
     return {
         "success": True,
         "clip_id": clip_id,
         "title_hook": clip.get("title_hook", ""),
         "upload_kit": kit_data,
-        "cover_path": clip.get("cover_path", ""),
-        "output_path_a": clip.get("output_path_a", ""),
-        "output_path_b": clip.get("output_path_b", ""),
+        "cover_path": cover,
+        "output_path_a": out_a,
+        "output_path_b": out_b,
+        **build_clip_media_urls(vid, out_a, out_b, cover),
     }
 
 

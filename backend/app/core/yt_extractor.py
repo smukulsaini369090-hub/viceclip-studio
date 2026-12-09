@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -256,8 +257,15 @@ async def extract_video(
 
     # ── Phase 1: Download video + audio ──────────────────────────────────────
 
+    node_bin = shutil.which("node")
+    js_runtimes: dict = {"node": {}} if node_bin else {}
+
     video_opts: dict = {
-        "format": f"bestvideo[height<={max_resolution}][ext=mp4]+bestaudio[ext=m4a]/best[height<={max_resolution}][ext=mp4]/best",
+        "format": (
+            f"bestvideo[height<={max_resolution}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
+            f"bestvideo[height<={max_resolution}][ext=mp4]+bestaudio[ext=m4a]/"
+            f"best[height<={max_resolution}][ext=mp4]/best"
+        ),
         "merge_output_format": "mp4",
         "outtmpl": str(cache_dir / f"{video_id}.%(ext)s"),
         "quiet": True,
@@ -275,6 +283,8 @@ async def extract_video(
         },
         "postprocessors": [],
     }
+    if js_runtimes:
+        video_opts["js_runtimes"] = js_runtimes
 
     info: dict = {}
 
@@ -351,6 +361,8 @@ async def extract_video(
                 }
             ],
         }
+        if js_runtimes:
+            audio_opts["js_runtimes"] = js_runtimes
 
         def _run_audio() -> None:
             with yt_dlp.YoutubeDL(audio_opts) as ydl:

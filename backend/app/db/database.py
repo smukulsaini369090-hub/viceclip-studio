@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -283,8 +284,47 @@ async def clips_save_candidates(video_id: str, candidates: list[dict]) -> None:
     await db.commit()
 
 
+_SAFE_MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_MEDIA_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(?:mp4|png|jpg)$", re.IGNORECASE)
+
+
+def _resolve_existing_clip_file(video_id: str, raw_path: str) -> Optional[str]:
+    """Return safe filename inside ``output/clips/<video_id>/`` if it exists on disk."""
+    if not video_id or not raw_path or not _SAFE_MEDIA_ID_RE.match(video_id):
+        return None
+    name = Path(raw_path).name
+    if not name or not _SAFE_MEDIA_FILE_RE.match(name):
+        return None
+    cfg = get_settings()
+    clip_dir = (Path(cfg.output_dir).resolve() / "clips" / video_id).resolve()
+    candidate = (clip_dir / name).resolve()
+    if not candidate.is_relative_to(clip_dir) or not candidate.is_file():
+        return None
+    return name
+
+
+def build_clip_media_urls(
+    video_id: str,
+    output_a: str = "",
+    output_b: str = "",
+    cover: str = "",
+) -> dict[str, Optional[str]]:
+    """Build HTTP stream and attachment-download URLs for rendered Short outputs."""
+    file_a = _resolve_existing_clip_file(video_id, output_a)
+    file_b = _resolve_existing_clip_file(video_id, output_b)
+    file_cover = _resolve_existing_clip_file(video_id, cover)
+
+    return {
+        "variant_a_url": f"/output/clips/{video_id}/{file_a}" if file_a else None,
+        "variant_b_url": f"/output/clips/{video_id}/{file_b}" if file_b else None,
+        "variant_a_download_url": f"/api/render/download/{video_id}/{file_a}" if file_a else None,
+        "variant_b_download_url": f"/api/render/download/{video_id}/{file_b}" if file_b else None,
+        "cover_image_url": f"/output/clips/{video_id}/{file_cover}" if file_cover else None,
+    }
+
+
 def _hydrate_clip_row(row: aiosqlite.Row) -> dict:
-    """Hydrate nested virality, banners, and upload_kit objects from a SQLite clip row."""
+    """Hydrate nested virality, banners, upload_kit, and media URLs from a SQLite clip row."""
     d = dict(row)
     kit_raw = d.get("upload_kit_json", "{}")
     if isinstance(kit_raw, str):
@@ -310,6 +350,14 @@ def _hydrate_clip_row(row: aiosqlite.Row) -> dict:
     if not d.get("top_banner_text_b"):
         d["top_banner_text_b"] = d.get("banner_text_b", "")
     d["needs_easter_egg_zoom"] = bool(d.get("needs_easter_egg_zoom", 0))
+    d.update(
+        build_clip_media_urls(
+            str(d.get("video_id", "")),
+            str(d.get("output_path_a", "") or ""),
+            str(d.get("output_path_b", "") or ""),
+            str(d.get("cover_path", "") or ""),
+        )
+    )
     return d
 
 

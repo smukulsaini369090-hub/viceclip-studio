@@ -1,25 +1,30 @@
 "use client";
 
 import React from "react";
-import { Play, CheckCircle, Loader2, FileText } from "lucide-react";
+import { Play, CheckCircle, Loader2, FileText, Eye, Download } from "lucide-react";
 import { ClipCandidate } from "@/types";
+import { getClipMediaUrls } from "@/lib/api";
 
 interface ClipCandidateCardProps {
   clip: ClipCandidate;
+  videoId?: string | null;
   index: number;
   isActive: boolean;
   onSelect: () => void;
   onRender: () => void;
+  onPreview: () => void;
   onOpenUploadKit: () => void;
   isRendering: boolean;
 }
 
 export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
   clip,
+  videoId,
   index,
   isActive,
   onSelect,
   onRender,
+  onPreview,
   onOpenUploadKit,
   isRendering,
 }) => {
@@ -47,6 +52,8 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
     : Math.round(clip.virality_score || 0);
 
   const isCompleted = clip.status === "completed";
+  const media = getClipMediaUrls(clip, videoId);
+  const hasRenderedMedia = isCompleted || Boolean(media.downloadAUrl || media.previewAUrl);
 
   return (
     <div
@@ -146,50 +153,82 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
       </div>
 
       {/* Action Footer */}
-      <div className="pt-2 border-t border-studio-800 flex items-center justify-between gap-2">
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenUploadKit();
-          }}
-          className="px-2.5 py-1.5 rounded-md bg-studio-800 hover:bg-studio-750 border border-studio-700 text-studio-300 hover:text-white text-xs font-mono transition-colors flex items-center gap-1.5 btn-tactile shadow-sm"
-          title="Open upload kit metadata & cover prompt"
-        >
-          <FileText className="w-3.5 h-3.5 text-studio-400" />
-          <span>Upload kit</span>
-        </button>
+      <div className="pt-2.5 border-t border-studio-800 space-y-2">
+        {hasRenderedMedia && !isRendering && (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onPreview();
+              }}
+              className="min-h-[38px] max-[900px]:min-h-[44px] px-2.5 py-1.5 rounded-md bg-tally-amber hover:bg-amber-400 text-studio-950 font-mono text-xs font-semibold transition-all flex items-center justify-center gap-1.5 btn-tactile shadow-studio-raised"
+              title="Preview rendered 9:16 Short video"
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>Preview short</span>
+            </button>
 
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onRender();
-          }}
-          disabled={isRendering}
-          className={`px-3 py-1.5 rounded-md text-xs font-mono font-medium transition-all flex items-center gap-1.5 btn-tactile ${
-            isCompleted
-              ? "bg-studio-800 border border-tally-emerald/40 text-tally-emerald"
-              : isRendering
-              ? "bg-studio-800 text-studio-400 cursor-wait border border-studio-700"
-              : "bg-tally-amber hover:bg-amber-400 text-studio-950 shadow-studio-raised font-semibold"
-          }`}
-        >
-          {isRendering ? (
-            <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Rendering...</span>
-            </>
-          ) : isCompleted ? (
-            <>
-              <CheckCircle className="w-3.5 h-3.5" />
-              <span>Re-export</span>
-            </>
-          ) : (
-            <>
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Render short</span>
-            </>
-          )}
-        </button>
+            <a
+              href={media.downloadAUrl}
+              download={`${clip.clip_id}_variant_A.mp4`}
+              onClick={(e) => e.stopPropagation()}
+              className="min-h-[38px] max-[900px]:min-h-[44px] px-2.5 py-1.5 rounded-md bg-tally-emerald hover:bg-emerald-400 text-studio-950 font-mono text-xs font-semibold transition-all flex items-center justify-center gap-1.5 btn-tactile shadow-studio-raised"
+              title="Download rendered MP4 directly"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>Download MP4</span>
+            </a>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenUploadKit();
+            }}
+            className="min-h-[36px] max-[900px]:min-h-[44px] px-2.5 py-1.5 rounded-md bg-studio-800 hover:bg-studio-750 border border-studio-700 text-studio-300 hover:text-white text-xs font-mono transition-colors flex items-center gap-1.5 btn-tactile shadow-sm"
+            title="Open upload kit metadata & cover prompt"
+          >
+            <FileText className="w-3.5 h-3.5 text-studio-400" />
+            <span>Upload kit</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRender();
+            }}
+            disabled={isRendering}
+            className={`min-h-[36px] max-[900px]:min-h-[44px] px-3 py-1.5 rounded-md text-xs font-mono font-medium transition-all flex items-center gap-1.5 btn-tactile ${
+              isCompleted
+                ? "bg-studio-800 hover:bg-studio-750 border border-tally-emerald/40 text-tally-emerald"
+                : isRendering
+                ? "bg-studio-800 text-studio-400 cursor-wait border border-studio-700"
+                : "bg-tally-amber hover:bg-amber-400 text-studio-950 shadow-studio-raised font-semibold"
+            }`}
+          >
+            {isRendering ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Rendering...</span>
+              </>
+            ) : isCompleted ? (
+              <>
+                <CheckCircle className="w-3.5 h-3.5" />
+                <span>Re-export</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Render short</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
     </div>
   );

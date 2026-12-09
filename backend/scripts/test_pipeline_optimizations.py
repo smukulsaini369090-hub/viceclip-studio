@@ -13,6 +13,11 @@ from pathlib import Path
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api.render import router as render_router
+from app.config import get_settings
 from app.core.ass_captions import _escape_ass_text, generate_ass_file
 from app.core.dead_air import (
     KeepInterval,
@@ -21,6 +26,7 @@ from app.core.dead_air import (
     remap_segments_to_keep_intervals,
 )
 from app.core.heuristic_clips import generate_heuristic_clips
+from app.db.database import build_clip_media_urls
 from app.db.models import AudioSpike, HeatmapPoint, TranscriptSegment, VisualSpike
 
 
@@ -107,6 +113,57 @@ class TestPipelineOptimizations(unittest.TestCase):
         for c in clips:
             self.assertGreater(c.end_sec, c.start_sec)
             self.assertLessEqual(c.end_sec, 120.0)
+
+    def test_download_and_media_urls_contract(self) -> None:
+        cfg = get_settings()
+        orig_out = cfg.output_dir
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg.output_dir = tmp
+                vid_dir = Path(tmp) / "clips" / "O227bKXGRRY"
+                vid_dir.mkdir(parents=True, exist_ok=True)
+                file_a = vid_dir / "clip_1_variant_A.mp4"
+                file_b = vid_dir / "clip_1_variant_B.mp4"
+                file_cov = vid_dir / "clip_1_cover.png"
+                file_a.write_bytes(b"ftypmp42testA")
+                file_b.write_bytes(b"ftypmp42testB")
+                file_cov.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+                urls = build_clip_media_urls(
+                    "O227bKXGRRY", str(file_a), str(file_b), str(file_cov)
+                )
+                self.assertEqual(urls["variant_a_url"], "/output/clips/O227bKXGRRY/clip_1_variant_A.mp4")
+                self.assertEqual(urls["variant_a_download_url"], "/api/render/download/O227bKXGRRY/clip_1_variant_A.mp4")
+                self.assertEqual(urls["variant_b_download_url"], "/api/render/download/O227bKXGRRY/clip_1_variant_B.mp4")
+                self.assertEqual(urls["cover_image_url"], "/output/clips/O227bKXGRRY/clip_1_cover.png")
+
+                app = FastAPI()
+                app.include_router(render_router)
+                client = TestClient(app)
+
+                dl = client.get("/api/render/download/O227bKXGRRY/clip_1_variant_A.mp4")
+                self.assertEqual(dl.status_code, 200)
+                self.assertIn("attachment", dl.headers.get("content-disposition", ""))
+                self.assertEqual(dl.content, b"ftypmp42testA")
+
+                inl = client.get("/api/render/download/O227bKXGRRY/clip_1_variant_A.mp4?inline=true")
+                self.assertEqual(inl.status_code, 200)
+                self.assertIn("inline", inl.headers.get("content-disposition", ""))
+
+                bad = client.get("/api/render/download/O227bKXGRRY/..%5Csecret.txt")
+                self.assertIn(bad.status_code, (400, 404))
+
+                missing = client.get("/api/render/download/O227bKXGRRY/does_not_exist.mp4")
+                self.assertEqual(missing.status_code, 404)
+
+                listing = client.get("/api/render/outputs?video_id=O227bKXGRRY")
+                self.assertEqual(listing.status_code, 200)
+                data = listing.json()
+                self.assertEqual(data["count"], 1)
+                self.assertEqual(data["outputs"][0]["clip_id"], "clip_1")
+                self.assertTrue(data["outputs"][0]["has_variant_b"])
+        finally:
+            cfg.output_dir = orig_out
 
 
 if __name__ == "__main__":

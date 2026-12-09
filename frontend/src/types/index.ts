@@ -39,6 +39,11 @@ export interface ClipCandidate {
   output_path_a?: string;
   output_path_b?: string;
   cover_path?: string;
+  variant_a_url?: string | null;
+  variant_b_url?: string | null;
+  variant_a_download_url?: string | null;
+  variant_b_download_url?: string | null;
+  cover_image_url?: string | null;
 }
 
 export interface RenderSettings {

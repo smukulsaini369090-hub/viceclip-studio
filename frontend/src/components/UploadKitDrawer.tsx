@@ -10,20 +10,23 @@ import {
   Hash,
   Type,
   Download,
+  Eye,
 } from "lucide-react";
 import { ClipCandidate } from "@/types";
-import { openOutputFolder } from "@/lib/api";
+import { getClipMediaUrls, openOutputFolder } from "@/lib/api";
 
 interface UploadKitDrawerProps {
   clip: ClipCandidate | null;
   videoId: string | null;
   onClose: () => void;
+  onPreviewShort?: (clip: ClipCandidate) => void;
 }
 
 export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
   clip,
   videoId,
   onClose,
+  onPreviewShort,
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -45,6 +48,8 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
   const hashtags = hashtagsArray.join(" ");
   const pinnedComment =
     kit?.pinned_comment || "Did anyone else catch this secret detail in GTA 6?";
+  const media = getClipMediaUrls(clip, videoId);
+  const hasRenderedShort = clip.status === "completed" || Boolean(media.downloadAUrl);
 
   const copyToClipboard = async (text: string, key: string) => {
     try {
@@ -225,7 +230,45 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
         </div>
 
         {/* Output Explorer & Export Actions */}
-        <div className="pt-2 space-y-2">
+        <div className="pt-2 space-y-2.5">
+          {hasRenderedShort && (
+            <div className="p-3 rounded-lg bg-studio-950 border border-studio-800 space-y-2">
+              <div className="text-[11px] font-mono text-studio-300 font-medium">
+                Rendered short video (1080×1920)
+              </div>
+              {onPreviewShort && (
+                <button
+                  type="button"
+                  onClick={() => onPreviewShort(clip)}
+                  className="w-full min-h-[42px] py-2 bg-tally-amber hover:bg-amber-400 text-studio-950 rounded-lg text-xs font-mono font-semibold flex items-center justify-center gap-2 transition-all btn-tactile shadow-studio-raised"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>Preview 9:16 short</span>
+                </button>
+              )}
+              {media.downloadAUrl && (
+                <a
+                  href={media.downloadAUrl}
+                  download={`${clip.clip_id}_variant_A.mp4`}
+                  className="w-full min-h-[42px] py-2 bg-tally-emerald hover:bg-emerald-400 text-studio-950 rounded-lg text-xs font-mono font-semibold flex items-center justify-center gap-2 transition-all btn-tactile shadow-studio-raised"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download {media.downloadBUrl ? "Variant A (.mp4)" : "Short (.mp4)"}</span>
+                </a>
+              )}
+              {media.downloadBUrl && (
+                <a
+                  href={media.downloadBUrl}
+                  download={`${clip.clip_id}_variant_B.mp4`}
+                  className="w-full min-h-[40px] py-2 bg-studio-850 hover:bg-studio-800 border border-studio-700 text-studio-200 hover:text-white rounded-lg text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all btn-tactile"
+                >
+                  <Download className="w-4 h-4 text-tally-amber" />
+                  <span>Download Variant B (.mp4)</span>
+                </a>
+              )}
+            </div>
+          )}
+
           <button
             onClick={handleDownloadBundle}
             className="w-full py-2.5 bg-studio-800 hover:bg-studio-750 border border-tally-amber/40 hover:border-tally-amber text-tally-amber hover:text-white rounded-lg text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all btn-tactile shadow-studio-card"
