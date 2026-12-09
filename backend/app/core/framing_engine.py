@@ -266,8 +266,8 @@ def compile_framing_filter(
             # Blurred background filling 1080x1920
             f"[v_bg_in]scale={output_width}:{output_height}:force_original_aspect_ratio=increase,"
             f"crop={output_width}:{output_height},boxblur=25:5[bg];"
-            # Sharp foreground centered
-            f"[v_fg_in]scale={output_width}:-1[fg];"
+            # Sharp foreground centered (use -2 to keep height even for NVENC yuv420p)
+            f"[v_fg_in]scale={output_width}:-2[fg];"
             # Overlay sharp foreground on blurred background
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2[framed_v]"
         )

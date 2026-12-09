@@ -7,6 +7,7 @@ import { openOutputFolder } from "@/lib/api";
 
 interface HeaderProps {
   systemStatus: SystemStatus | null;
+  isBackendOnline?: boolean;
   vramUsedMb: number;
   vramTotalMb: number;
   onOpenSettings: () => void;
@@ -18,6 +19,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   systemStatus,
+  isBackendOnline = true,
   vramUsedMb,
   vramTotalMb,
   onOpenSettings,
@@ -28,6 +30,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const vramPct = vramTotalMb > 0 ? Math.round((vramUsedMb / vramTotalMb) * 100) : 0;
   const isNvenc = systemStatus?.encoder === "h264_nvenc";
+  const hasTelemetry = Boolean(systemStatus) || isBackendOnline;
 
   const handleOpenExplorer = async () => {
     try {
@@ -60,10 +63,18 @@ export const Header: React.FC<HeaderProps> = ({
       <div className="hidden lg:flex items-center gap-3.5 bg-studio-800 border border-studio-600 px-3 py-1.5 rounded-lg text-xs shadow-studio-card">
         {/* Encoder Pill */}
         <div className="flex items-center gap-1.5 font-mono text-[11px]">
-          <span className={`w-1.5 h-1.5 rounded-full ${isNvenc ? "bg-tally-emerald" : "bg-tally-amber"}`} />
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              !hasTelemetry ? "bg-tally-red" : isNvenc ? "bg-tally-emerald" : "bg-tally-amber"
+            }`}
+          />
           <span className="text-studio-400">Encoder:</span>
           <span className="text-studio-200 font-medium">
-            {isNvenc ? "NVENC (RTX 3050)" : "x264 (CPU)"}
+            {!hasTelemetry
+              ? "Worker offline"
+              : isNvenc
+              ? "NVENC (RTX 3050)"
+              : "x264 (CPU)"}
           </span>
         </div>
 

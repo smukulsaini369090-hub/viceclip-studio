@@ -29,10 +29,22 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
 
   if (!clip) return null;
 
-  const kit = clip.upload_kit;
-  const titles = kit?.titles || [clip.title_hook];
-  const hashtags = kit?.hashtags?.join(" ") || "#GTA6 #Shorts #GrandTheftAuto6";
-  const pinnedComment = kit?.pinned_comment || "Did anyone else catch this secret detail in GTA 6?";
+  let kit = clip.upload_kit;
+  if ((!kit || Object.keys(kit).length === 0) && clip.upload_kit_json) {
+    try {
+      kit = JSON.parse(clip.upload_kit_json);
+    } catch {
+      kit = clip.upload_kit;
+    }
+  }
+  const titles = kit?.titles && kit.titles.length > 0 ? kit.titles : [clip.title_hook];
+  const hashtagsArray =
+    kit?.hashtags && kit.hashtags.length > 0
+      ? kit.hashtags
+      : ["#GTA6", "#Shorts", "#GrandTheftAuto6"];
+  const hashtags = hashtagsArray.join(" ");
+  const pinnedComment =
+    kit?.pinned_comment || "Did anyone else catch this secret detail in GTA 6?";
 
   const copyToClipboard = async (text: string, key: string) => {
     try {
@@ -66,7 +78,7 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
         },
         metadata: {
           titles,
-          hashtags: hashtags.split(" "),
+          hashtags: hashtagsArray,
           pinned_comment: pinnedComment,
         },
         banners: {

@@ -33,7 +33,7 @@ import { useTelemetry } from "@/lib/sse";
 import { Film, Sparkles, Layers, AlertTriangle, CheckCircle2, X } from "lucide-react";
 
 export default function StudioPage() {
-  const { telemetry } = useTelemetry();
+  const { telemetry, isConnected } = useTelemetry();
 
   // Hardware Status
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
@@ -51,6 +51,7 @@ export default function StudioPage() {
     enable_dead_air_cut: true,
     enable_dual_hook: true,
     caption_theme: "vice_city_neon",
+    layout_mode: "split",
     manual_gemini_mode: false,
     commentary_voice: "en-US-GuyNeural",
   });
@@ -118,10 +119,23 @@ export default function StudioPage() {
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, []);
 
-  // Initial Hardware Capability Check
+  // Hardware Capability Check (initial + automatic refresh whenever backend comes online)
   useEffect(() => {
-    getSystemStatus().then(setSystemStatus).catch(console.error);
-  }, []);
+    let active = true;
+    const fetchStatus = () => {
+      getSystemStatus()
+        .then((res) => {
+          if (active) setSystemStatus(res);
+        })
+        .catch(() => {
+          if (active) setSystemStatus(null);
+        });
+    };
+    fetchStatus();
+    return () => {
+      active = false;
+    };
+  }, [isConnected]);
 
   // Analyze Video Pipeline Action
   const handleAnalyze = async () => {
@@ -139,8 +153,11 @@ export default function StudioPage() {
       if (res.clips && res.clips.length > 0) {
         setActiveClip(res.clips[0]);
         setSuccessMessage(`Analysis complete: ${res.clips.length} viral candidate clips ready.`);
-      } else if (res.manual_prompt) {
-        setSuccessMessage("Manual Gemini prompt compiled. Open 'Manual Gemini Web Mode' to copy.");
+      } else {
+        setActiveClip(null);
+        if (res.manual_prompt) {
+          setSuccessMessage("Manual Gemini prompt compiled. Open 'Manual Gemini Web Mode' to copy.");
+        }
       }
       setManualPrompt(res.manual_prompt || null);
 
@@ -179,9 +196,7 @@ export default function StudioPage() {
       setDurationSec(res.video.duration_sec || 0);
       setVideoSrc(`http://127.0.0.1:8000/cache/${videoId}/${videoId}.mp4`);
       setClips(res.clips || []);
-      if (res.clips && res.clips.length > 0) {
-        setActiveClip(res.clips[0]);
-      }
+      setActiveClip(res.clips && res.clips.length > 0 ? res.clips[0] : null);
       setSuccessMessage(`Loaded ${res.video.title || videoId} from Smart Cache (${res.clips.length} clips)`);
       try {
         setHeatmap(JSON.parse(res.video.heatmap_json || "[]"));
@@ -250,6 +265,7 @@ export default function StudioPage() {
       {/* Top Navigation */}
       <Header
         systemStatus={systemStatus}
+        isBackendOnline={isConnected}
         vramUsedMb={telemetry.vram_used_mb}
         vramTotalMb={telemetry.vram_total_mb}
         onOpenSettings={() => openOverlay("settings")}
@@ -328,8 +344,12 @@ export default function StudioPage() {
             <LayoutCaptionPlayground
               activeClip={activeClip}
               captionTheme={settings.caption_theme}
+              layoutMode={settings.layout_mode || "split"}
               onChangeTheme={(theme) =>
                 setSettings((prev) => ({ ...prev, caption_theme: theme }))
+              }
+              onChangeLayoutMode={(mode) =>
+                setSettings((prev) => ({ ...prev, layout_mode: mode }))
               }
               onUpdateCrop={(crop) =>
                 setSettings((prev) => ({ ...prev, custom_crop: crop }))

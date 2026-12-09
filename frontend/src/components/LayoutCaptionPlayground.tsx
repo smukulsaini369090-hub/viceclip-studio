@@ -7,7 +7,9 @@ import { ClipCandidate, CropOverride } from "@/types";
 interface LayoutCaptionPlaygroundProps {
   activeClip: ClipCandidate | null;
   captionTheme: "vice_city_neon" | "rockstar_bold" | "clean_minimal";
+  layoutMode?: "split" | "pure_916" | "blurred";
   onChangeTheme: (theme: "vice_city_neon" | "rockstar_bold" | "clean_minimal") => void;
+  onChangeLayoutMode?: (mode: "split" | "pure_916" | "blurred") => void;
   onUpdateCrop: (crop: CropOverride) => void;
 }
 
@@ -16,10 +18,17 @@ type SafeZonePlatform = "none" | "shorts" | "tiktok" | "reels";
 export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = ({
   activeClip,
   captionTheme,
+  layoutMode: controlledLayoutMode,
   onChangeTheme,
+  onChangeLayoutMode,
   onUpdateCrop,
 }) => {
-  const [layoutMode, setLayoutMode] = useState<"split" | "pure_916" | "blurred">("split");
+  const [localLayoutMode, setLocalLayoutMode] = useState<"split" | "pure_916" | "blurred">("split");
+  const layoutMode = controlledLayoutMode ?? localLayoutMode;
+  const setLayoutMode = (mode: "split" | "pure_916" | "blurred") => {
+    setLocalLayoutMode(mode);
+    onChangeLayoutMode?.(mode);
+  };
   const [bannerVariant, setBannerVariant] = useState<"A" | "B">("A");
   const [safeZonePlatform, setSafeZonePlatform] = useState<SafeZonePlatform>("shorts");
 

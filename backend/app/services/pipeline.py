@@ -428,10 +428,13 @@ async def run_render_pipeline(
 
     # 5. Stage B: Smart Gaming Framing (MediaPipe)
     await _emit(telemetry_cb, "mediapipe_gpu", "Smart Gaming Framing", 75.0, "Computing Facecam/Gameplay 9:16 layout split...")
+    allow_split = opts.layout_mode == "split"
+    use_blur = opts.layout_mode == "blurred"
     framing = await analyze_framing(
         video_path=current_video,
         custom_crop=custom_crop,
-        allow_split_screen=True,
+        allow_split_screen=allow_split,
+        use_blurred_backdrop=use_blur,
     )
 
     # 6. Stage C: God-Mode Easter-Egg Auto-Zoom

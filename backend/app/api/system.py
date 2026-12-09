@@ -153,7 +153,15 @@ async def get_upload_kit_endpoint(clip_id: str) -> dict:
 
     clip = dict(row)
     upload_kit_raw = clip.get("upload_kit_json", "{}")
-    kit_data = json.loads(upload_kit_raw) if isinstance(upload_kit_raw, str) else upload_kit_raw
+    if isinstance(upload_kit_raw, str):
+        try:
+            kit_data = json.loads(upload_kit_raw) if upload_kit_raw.strip() else {}
+        except json.JSONDecodeError:
+            kit_data = {}
+    elif isinstance(upload_kit_raw, dict):
+        kit_data = upload_kit_raw
+    else:
+        kit_data = {}
 
     return {
         "success": True,

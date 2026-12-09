@@ -25,14 +25,24 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
 }) => {
   const duration = (clip.end_sec - clip.start_sec).toFixed(1);
 
-  // Compute composite score
+  // Compute composite and per-vector scores across fresh API & SQLite-cached shapes
   const v = clip.virality;
-  const overallScore = v
+  const scoreVisualHook = Math.round(v?.three_second_visual_hook ?? clip.score_visual_hook ?? 0);
+  const scoreReplayLoop = Math.round(v?.replay_loop_factor ?? clip.score_replay_loop ?? 0);
+  const scoreDebateBait = Math.round(v?.debate_comment_bait_potential ?? clip.score_debate_bait ?? 0);
+  const scorePayoffSpeed = Math.round(v?.payoff_speed ?? clip.score_payoff_speed ?? 0);
+  const hasVectorScores =
+    Boolean(v) ||
+    clip.score_visual_hook !== undefined ||
+    clip.score_replay_loop !== undefined ||
+    clip.score_debate_bait !== undefined ||
+    clip.score_payoff_speed !== undefined;
+  const overallScore = hasVectorScores
     ? Math.round(
-        v.three_second_visual_hook * 0.3 +
-          v.replay_loop_factor * 0.25 +
-          v.debate_comment_bait_potential * 0.25 +
-          v.payoff_speed * 0.2
+        scoreVisualHook * 0.3 +
+          scoreReplayLoop * 0.25 +
+          scoreDebateBait * 0.25 +
+          scorePayoffSpeed * 0.2
       )
     : Math.round(clip.virality_score || 0);
 
@@ -85,12 +95,12 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
         <div>
           <div className="flex justify-between mb-1">
             <span>Visual hook</span>
-            <span className="text-studio-200 tabular-nums">{v?.three_second_visual_hook ?? 0}%</span>
+            <span className="text-studio-200 tabular-nums">{scoreVisualHook}%</span>
           </div>
           <div className="h-1 bg-studio-950 rounded-full overflow-hidden border border-studio-800/60">
             <div
               className="h-full bg-tally-amber transition-all duration-300"
-              style={{ width: `${v?.three_second_visual_hook ?? 0}%` }}
+              style={{ width: `${Math.min(100, scoreVisualHook)}%` }}
             />
           </div>
         </div>
@@ -98,12 +108,12 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
         <div>
           <div className="flex justify-between mb-1">
             <span>Replay loop</span>
-            <span className="text-studio-200 tabular-nums">{v?.replay_loop_factor ?? 0}%</span>
+            <span className="text-studio-200 tabular-nums">{scoreReplayLoop}%</span>
           </div>
           <div className="h-1 bg-studio-950 rounded-full overflow-hidden border border-studio-800/60">
             <div
               className="h-full bg-tally-emerald transition-all duration-300"
-              style={{ width: `${v?.replay_loop_factor ?? 0}%` }}
+              style={{ width: `${Math.min(100, scoreReplayLoop)}%` }}
             />
           </div>
         </div>
@@ -111,14 +121,12 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
         <div>
           <div className="flex justify-between mb-1">
             <span>Debate bait</span>
-            <span className="text-studio-200 tabular-nums">
-              {v?.debate_comment_bait_potential ?? 0}%
-            </span>
+            <span className="text-studio-200 tabular-nums">{scoreDebateBait}%</span>
           </div>
           <div className="h-1 bg-studio-950 rounded-full overflow-hidden border border-studio-800/60">
             <div
               className="h-full bg-sky-400 transition-all duration-300"
-              style={{ width: `${v?.debate_comment_bait_potential ?? 0}%` }}
+              style={{ width: `${Math.min(100, scoreDebateBait)}%` }}
             />
           </div>
         </div>
@@ -126,12 +134,12 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
         <div>
           <div className="flex justify-between mb-1">
             <span>Payoff speed</span>
-            <span className="text-studio-200 tabular-nums">{v?.payoff_speed ?? 0}%</span>
+            <span className="text-studio-200 tabular-nums">{scorePayoffSpeed}%</span>
           </div>
           <div className="h-1 bg-studio-950 rounded-full overflow-hidden border border-studio-800/60">
             <div
               className="h-full bg-indigo-400 transition-all duration-300"
-              style={{ width: `${v?.payoff_speed ?? 0}%` }}
+              style={{ width: `${Math.min(100, scorePayoffSpeed)}%` }}
             />
           </div>
         </div>

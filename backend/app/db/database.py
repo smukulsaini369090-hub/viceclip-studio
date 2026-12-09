@@ -283,6 +283,36 @@ async def clips_save_candidates(video_id: str, candidates: list[dict]) -> None:
     await db.commit()
 
 
+def _hydrate_clip_row(row: aiosqlite.Row) -> dict:
+    """Hydrate nested virality, banners, and upload_kit objects from a SQLite clip row."""
+    d = dict(row)
+    kit_raw = d.get("upload_kit_json", "{}")
+    if isinstance(kit_raw, str):
+        try:
+            kit_parsed = json.loads(kit_raw) if kit_raw.strip() else {}
+        except json.JSONDecodeError:
+            kit_parsed = {}
+    elif isinstance(kit_raw, dict):
+        kit_parsed = kit_raw
+    else:
+        kit_parsed = {}
+    d["upload_kit"] = kit_parsed if isinstance(kit_parsed, dict) else {}
+
+    d["virality"] = {
+        "three_second_visual_hook": d.get("score_visual_hook", 0),
+        "replay_loop_factor": d.get("score_replay_loop", 0),
+        "debate_comment_bait_potential": d.get("score_debate_bait", 0),
+        "payoff_speed": d.get("score_payoff_speed", 0),
+    }
+
+    if not d.get("top_banner_text_a"):
+        d["top_banner_text_a"] = d.get("banner_text_a", "")
+    if not d.get("top_banner_text_b"):
+        d["top_banner_text_b"] = d.get("banner_text_b", "")
+    d["needs_easter_egg_zoom"] = bool(d.get("needs_easter_egg_zoom", 0))
+    return d
+
+
 async def clips_get_by_video(video_id: str) -> list[dict]:
     """Get all clip candidates for a video, ordered by rank."""
     db = await get_db()
@@ -290,7 +320,7 @@ async def clips_get_by_video(video_id: str) -> list[dict]:
         "SELECT * FROM clip_candidates WHERE video_id = ? ORDER BY rank ASC",
         (video_id,),
     )
-    return [dict(r) for r in await cursor.fetchall()]
+    return [_hydrate_clip_row(r) for r in await cursor.fetchall()]
 
 
 async def clips_update_status(
@@ -312,6 +342,14 @@ async def clips_update_status(
 # ═══════════════════════════════════════════════════════════════════════════════
 # RETENTION VAULT CRUD
 # ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _require_lastrowid(cursor: aiosqlite.Cursor, table_name: str) -> int:
+    """Return cursor.lastrowid or raise if SQLite did not assign a row ID."""
+    row_id = cursor.lastrowid
+    if row_id is None:
+        raise RuntimeError(f"SQLite INSERT into '{table_name}' did not produce lastrowid")
+    return row_id
 
 
 async def vault_log_performance(data: dict) -> int:
@@ -338,7 +376,7 @@ async def vault_log_performance(data: dict) -> int:
         ),
     )
     await db.commit()
-    return cursor.lastrowid  # type: ignore[return-value]
+    return _require_lastrowid(cursor, "retention_vault")
 
 
 async def vault_get_top_winners(limit: int = 5) -> list[dict]:
@@ -412,7 +450,7 @@ async def job_enqueue(
         (url, video_id, settings_json, priority),
     )
     await db.commit()
-    return cursor.lastrowid  # type: ignore[return-value]
+    return _require_lastrowid(cursor, "job_queue")
 
 
 async def job_get_next_pending() -> Optional[dict]:

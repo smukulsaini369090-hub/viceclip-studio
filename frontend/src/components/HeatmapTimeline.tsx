@@ -46,15 +46,21 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
   const [trimStart, setTrimStart] = useState(activeClip ? activeClip.start_sec : 0);
   const [trimEnd, setTrimEnd] = useState(activeClip ? activeClip.end_sec : Math.min(30, durationSec));
 
+  // Reset playhead only when switching to a different clip ID
+  useEffect(() => {
+    if (activeClip && videoRef.current) {
+      videoRef.current.currentTime = activeClip.start_sec;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeClip?.clip_id]);
+
+  // Keep trim bounds synced with activeClip without disturbing playhead
   useEffect(() => {
     if (activeClip) {
       setTrimStart(activeClip.start_sec);
       setTrimEnd(activeClip.end_sec);
-      if (videoRef.current) {
-        videoRef.current.currentTime = activeClip.start_sec;
-      }
     }
-  }, [activeClip]);
+  }, [activeClip?.start_sec, activeClip?.end_sec]);
 
   // Video Time Update & Infinite Loop Simulation
   const handleTimeUpdate = () => {
@@ -138,11 +144,12 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
   const nudgeTrim = (handle: "start" | "end", delta: number) => {
     if (!activeClip) return;
     if (handle === "start") {
-      const next = Math.max(0, Math.min(trimEnd - 1.0, trimStart + delta));
+      const next = Math.round(Math.max(0, Math.min(trimEnd - 1.0, trimStart + delta)) * 10) / 10;
       setTrimStart(next);
       onUpdateTrim(activeClip.clip_id, next, trimEnd);
     } else {
-      const next = Math.min(durationSec, Math.max(trimStart + 1.0, trimEnd + delta));
+      const maxEnd = durationSec > 0 ? durationSec : Math.max(trimEnd + delta, trimStart + 1.0);
+      const next = Math.round(Math.min(maxEnd, Math.max(trimStart + 1.0, trimEnd + delta)) * 10) / 10;
       setTrimEnd(next);
       onUpdateTrim(activeClip.clip_id, trimStart, next);
     }
@@ -199,16 +206,16 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
   return (
     <div className="bg-studio-900 border border-studio-700/80 rounded-lg p-4 sm:p-5 flex flex-col gap-4 shadow-studio-card">
       {/* Player Header */}
-      <div className="flex items-center justify-between text-xs font-mono text-studio-400">
-        <div className="flex items-center gap-2">
-          <span className="text-studio-200 font-medium">Precision trimmer</span>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono text-studio-400">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-studio-200 font-medium whitespace-nowrap">Precision trimmer</span>
           {activeClip && (
-            <span className="text-tally-amber px-2 py-0.5 rounded bg-tally-amber/10 border border-tally-amber/30 text-xs font-mono font-medium">
+            <span className="text-tally-amber px-2 py-0.5 rounded bg-tally-amber/10 border border-tally-amber/30 text-xs font-mono font-medium truncate">
               {activeClip.title_hook}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 flex-wrap whitespace-nowrap shrink-0">
           <span>
             Time: <span className="text-studio-100 tabular-nums">{formatSec(currentTime)}</span> /{" "}
             <span className="tabular-nums text-studio-400">{formatSec(durationSec)}</span>
@@ -217,7 +224,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
           <span>
             Clip duration:{" "}
             <span className="text-tally-amber tabular-nums font-medium">
-              {formatSec(trimEnd - trimStart)}
+              {formatSec(Math.max(0, trimEnd - trimStart))}
             </span>
           </span>
         </div>
@@ -241,8 +248,8 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
           </div>
         )}
 
-        {/* Video Overlay Controls */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end justify-between p-4 pointer-events-none">
+        {/* Video Overlay Controls (visible on touch & keyboard focus) */}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity flex items-end justify-between p-3 sm:p-4 pointer-events-none">
           <div className="flex items-center gap-2 pointer-events-auto">
             <button
               onClick={togglePlay}
@@ -354,8 +361,8 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
         </div>
 
         {/* Legend */}
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2 text-[11px] font-mono text-studio-500">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+        <div className="flex flex-col gap-1.5 text-[11px] font-mono text-studio-500">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="flex items-center gap-1.5 whitespace-nowrap">
               <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0" /> Retention curve
             </span>
@@ -369,7 +376,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
               <span className="w-2 h-2 rounded-full bg-tally-amber shrink-0" /> Active clip zone
             </span>
           </div>
-          <div className="text-[10px] sm:text-[11px] text-studio-500/90 leading-relaxed">
+          <div className="text-[10.5px] text-studio-500/90 leading-relaxed">
             Shortcuts: <span className="text-studio-400">Space</span> (Play) · <span className="text-studio-400">J/L</span> (Seek) · <span className="text-studio-400">I/O</span> (Trim) · <span className="text-studio-400">←/→</span> (0.1s)
           </div>
         </div>

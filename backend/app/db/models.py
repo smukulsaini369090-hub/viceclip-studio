@@ -12,7 +12,7 @@ Strongly-typed schemas for:
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -183,6 +183,10 @@ class RenderSettings(BaseModel):
         default="vice_city_neon",
         description="vice_city_neon | rockstar_bold | clean_minimal",
     )
+    layout_mode: Literal["split", "pure_916", "blurred"] = Field(
+        default="split",
+        description="9:16 vertical composition layout mode",
+    )
     manual_gemini_mode: bool = Field(default=False, description="Manual copy-paste Gemini web mode")
     commentary_voice: str = Field(default="en-US-GuyNeural", description="edge-tts voice name")
     custom_crop: Optional[dict] = Field(default=None, description="Custom 9:16 crop box {x, y, w, h}")
@@ -221,6 +225,15 @@ class TrimAdjustment(BaseModel):
     clip_id: str
     start_sec: float = Field(ge=0)
     end_sec: float = Field(ge=0)
+
+    @field_validator("end_sec")
+    @classmethod
+    def _trim_end_after_start(cls, v: float, info: object) -> float:
+        data = getattr(info, "data", {})
+        start = data.get("start_sec", 0)
+        if v <= start:
+            raise ValueError(f"end_sec ({v}) must be > start_sec ({start})")
+        return v
 
 
 class CropOverride(BaseModel):

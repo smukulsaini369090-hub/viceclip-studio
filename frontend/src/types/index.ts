@@ -34,6 +34,7 @@ export interface ClipCandidate {
   needs_easter_egg_zoom: boolean;
   easter_egg_description: string;
   upload_kit: UploadKit;
+  upload_kit_json?: string;
   status?: string;
   output_path_a?: string;
   output_path_b?: string;
@@ -47,6 +48,7 @@ export interface RenderSettings {
   enable_dead_air_cut: boolean;
   enable_dual_hook: boolean;
   caption_theme: "vice_city_neon" | "rockstar_bold" | "clean_minimal";
+  layout_mode?: "split" | "pure_916" | "blurred";
   manual_gemini_mode: boolean;
   commentary_voice: string;
   custom_crop?: CropOverride | null;
