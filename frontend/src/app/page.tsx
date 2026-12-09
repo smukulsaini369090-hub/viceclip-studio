@@ -62,6 +62,7 @@ export default function StudioPage() {
   // Hardware Status & Worker Onboarding
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(true);
+  const [showAdvancedConnect, setShowAdvancedConnect] = useState(false);
   const [cloudUrlInput, setCloudUrlInput] = useState("");
   const [cloudTokenInput, setCloudTokenInput] = useState("");
   const [isConnectingWorker, setIsConnectingWorker] = useState(false);
@@ -347,17 +348,17 @@ export default function StudioPage() {
 
       {/* Main Studio Viewport */}
       <main className="flex-1 max-w-[1600px] w-full mx-auto p-4 sm:p-6 space-y-6">
-        {/* Dual-Mode Onboarding Banner when no Editing Engine is reachable */}
+        {/* Simplified 1-Click Onboarding Banner when no local/remote engine is reachable */}
         {!isConnected && !systemStatus && showOnboarding && (
           <div className="bg-studio-900 border border-tally-amber/40 rounded-xl p-4 sm:p-5 space-y-4 shadow-studio-card">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-sm font-medium text-studio-100 flex items-center gap-2">
-                  <Cloud className="w-4 h-4 text-tally-amber" />
-                  <span>Connect an Editing Engine (Browser Cloud Worker or 1-Click Local PC)</span>
+                  <Download className="w-4 h-4 text-tally-amber" />
+                  <span>Get ViceClip Studio Running in 1 Click</span>
                 </h2>
                 <p className="text-xs text-studio-400 mt-1">
-                  Use a hosted Cloud GPU/Docker worker straight in your browser with zero installs, or run free locally on Windows/macOS/Linux.
+                  Download the Windows app to install everything automatically (NVIDIA GPU or standard CPU laptop — no coding needed).
                 </p>
               </div>
               <button
@@ -370,12 +371,40 @@ export default function StudioPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Option A: Connect Cloud Worker URL */}
-              <div className="bg-studio-950 border border-studio-800 rounded-lg p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <a
+                href={WINDOWS_INSTALLER_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-2 rounded-lg bg-tally-emerald hover:bg-emerald-400 text-studio-950 font-mono text-xs font-semibold flex items-center gap-2 btn-tactile whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download Windows App (.exe)</span>
+              </a>
+              <button
+                type="button"
+                disabled={isConnectingWorker}
+                onClick={() => handleQuickConnectWorker(DEFAULT_LOCAL_WORKER_URL, "")}
+                className="px-3.5 py-2 rounded-lg bg-studio-800 hover:bg-studio-700 border border-studio-700 text-xs font-mono text-studio-100 flex items-center gap-2 whitespace-nowrap"
+              >
+                {isConnectingWorker && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <Laptop className="w-3.5 h-3.5 text-tally-amber" />
+                <span>I Already Opened the App (Connect)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedConnect((v) => !v)}
+                className="px-2.5 py-2 text-[11px] font-mono text-studio-400 hover:text-studio-200 underline underline-offset-4 whitespace-nowrap"
+              >
+                {showAdvancedConnect ? "Hide advanced options" : "Advanced: Cloud Worker / Mac & Linux"}
+              </button>
+            </div>
+
+            {showAdvancedConnect && (
+              <div className="bg-studio-950 border border-studio-800 rounded-lg p-3.5 space-y-3">
                 <div className="text-xs font-mono text-tally-amber font-medium flex items-center gap-1.5">
                   <Cloud className="w-3.5 h-3.5" />
-                  <span>Option 1 · Browser-Only Cloud Worker</span>
+                  <span>Connect a Remote Cloud Worker URL (Modal / Docker / Render)</span>
                 </div>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
@@ -399,43 +428,14 @@ export default function StudioPage() {
                     className="px-3 py-1.5 rounded bg-tally-amber hover:bg-amber-400 text-studio-950 font-mono text-xs font-semibold flex items-center justify-center gap-1.5 btn-tactile whitespace-nowrap"
                   >
                     {isConnectingWorker && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>Connect</span>
+                    <span>Connect Cloud</span>
                   </button>
                 </div>
-              </div>
-
-              {/* Option B: 1-Click Local PC Setup */}
-              <div className="bg-studio-950 border border-studio-800 rounded-lg p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-mono text-tally-emerald font-medium flex items-center gap-1.5">
-                    <Laptop className="w-3.5 h-3.5" />
-                    <span>Option 2 · Free 1-Click Local PC Engine (Win / Mac / Linux)</span>
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href={WINDOWS_INSTALLER_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1 rounded bg-tally-emerald hover:bg-emerald-400 text-studio-950 font-mono text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap btn-tactile"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>Download Windows .exe</span>
-                    </a>
-                    <button
-                      type="button"
-                      disabled={isConnectingWorker}
-                      onClick={() => handleQuickConnectWorker(DEFAULT_LOCAL_WORKER_URL, "")}
-                      className="px-2.5 py-1 rounded bg-studio-800 hover:bg-studio-700 border border-studio-700 text-[11px] font-mono text-studio-200 whitespace-nowrap"
-                    >
-                      Retry 127.0.0.1:8000
-                    </button>
-                  </div>
-                </div>
-                <p className="text-[11px] font-mono text-studio-400 leading-relaxed">
-                  Windows: run <span className="text-studio-200">ViceClip-Studio-Setup.exe</span> (or <span className="text-studio-200">setup.bat</span>) to auto-install Python, Node, FFmpeg &amp; launch <span className="text-studio-200">ViceClipStudio.exe</span>. Mac/Linux: <span className="text-studio-200">./setup.sh &amp;&amp; ./start.sh</span>.
+                <p className="text-[11px] font-mono text-studio-400">
+                  macOS / Linux: extract <span className="text-studio-200">ViceClip-Studio-Portable.zip</span> and run <span className="text-studio-200">./setup.sh &amp;&amp; ./start.sh</span>.
                 </p>
               </div>
-            </div>
+            )}
           </div>
         )}
         {/* In-app Notification Banners */}

@@ -305,7 +305,12 @@ async def extract_video(
     # ── Phase 1: Download video + audio ──────────────────────────────────────
 
     node_bin = shutil.which("node")
-    js_runtimes: dict = {"node": {}} if node_bin else {}
+    deno_bin = shutil.which("deno")
+    js_runtimes: dict = {}
+    if deno_bin:
+        js_runtimes["deno"] = {}
+    if node_bin:
+        js_runtimes["node"] = {}
 
     video_opts: dict = {
         "format": (

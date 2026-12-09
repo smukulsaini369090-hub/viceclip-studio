@@ -45,6 +45,7 @@ frontend/node_modules/
 frontend/.next/
 frontend/out/
 frontend/build/
+backend/webui/
 frontend/tsconfig.tsbuildinfo
 frontend/.vercel/
 npm-debug.log*

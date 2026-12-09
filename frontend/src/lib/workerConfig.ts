@@ -60,7 +60,11 @@ export function getWorkerBaseUrl(): string {
   } catch {
     // ignore storage errors
   }
-  return envDefault || DEFAULT_LOCAL_WORKER_URL;
+  if (envDefault) return envDefault;
+  if (window.location.port === "8000" && /^https?:$/i.test(window.location.protocol)) {
+    return window.location.origin;
+  }
+  return DEFAULT_LOCAL_WORKER_URL;
 }
 
 export function getWorkerToken(): string {

@@ -1,8 +1,8 @@
 @echo off
 REM ===============================================================================
-REM  VICECLIP STUDIO — Zero-Prereq 1-Click Windows Installer
-REM  Automatically installs missing Python 3.12, Node.js LTS & FFmpeg via winget,
-REM  initializes .venv (CUDA or CPU), builds production UI & creates Desktop shortcut.
+REM  VICECLIP STUDIO — Simple 1-Click Windows Installer
+REM  Automatically checks/installs Python 3.12 & FFmpeg via winget, sets up
+REM  .venv (NVIDIA CUDA or CPU fallback), prepares UI & creates Desktop shortcut.
 REM ===============================================================================
 
 title VICECLIP STUDIO — 1-Click Installer
@@ -10,7 +10,7 @@ cd /d "%~dp0"
 
 echo.
 echo   ================================================================
-echo     VICECLIP STUDIO — UNIVERSAL 1-CLICK WINDOWS INSTALLER
+echo     VICECLIP STUDIO — 1-CLICK WINDOWS INSTALLER
 echo   ================================================================
 echo.
 echo   Starting automated setup (will auto-install missing tools)...
@@ -28,7 +28,7 @@ echo.
 echo   ================================================================
 echo     SETUP COMPLETE! Launching is now 1 click:
 echo       * Double-click "ViceClip Studio" on your Desktop (or start.bat)
-echo       * Studio opens at http://localhost:3000
+echo       * Studio opens automatically in your browser
 echo   ================================================================
 echo.
 pause

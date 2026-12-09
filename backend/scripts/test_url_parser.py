@@ -183,6 +183,22 @@ class TestUrlParser(unittest.TestCase):
             cfg.cors_origins = orig_cors
             cfg.worker_access_token = orig_tok
 
+    def test_single_port_webui_and_health_contract(self):
+        from app.main import app as main_app
+
+        with TestClient(main_app) as client:
+            health = client.get("/api/health")
+            self.assertEqual(health.status_code, 200)
+            self.assertEqual(health.json().get("status"), "healthy")
+
+            root = client.get("/")
+            self.assertEqual(root.status_code, 200)
+            webui_index = Path(get_settings().workspace_dir) / "backend" / "webui" / "index.html"
+            if webui_index.is_file():
+                self.assertIn("text/html", root.headers.get("content-type", ""))
+            else:
+                self.assertEqual(root.json().get("status"), "worker_ready")
+
 
 if __name__ == "__main__":
     unittest.main()

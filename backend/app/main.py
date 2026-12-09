@@ -159,3 +159,22 @@ async def health_check() -> dict:
         "app": "VICECLIP STUDIO",
         "version": "1.0.0",
     }
+
+
+# Serve prebuilt static Web UI on the same single port (:8000) when bundled,
+# eliminating Node.js/Next.js setup overhead on end-user machines.
+_workspace_root = Path(cfg.workspace_dir).resolve()
+_webui_dir = next(
+    (
+        cand
+        for cand in (_workspace_root / "backend" / "webui", _workspace_root / "frontend" / "out")
+        if cand.is_dir() and (cand / "index.html").is_file()
+    ),
+    None,
+)
+if _webui_dir is not None:
+    app.mount("/", StaticFiles(directory=str(_webui_dir), html=True), name="webui")
+else:
+    @app.get("/", include_in_schema=False)
+    async def root_worker_info() -> dict:
+        return {"app": "VICECLIP STUDIO", "status": "worker_ready", "health": "/api/health"}

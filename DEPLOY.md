@@ -37,7 +37,7 @@ DOCKER_BASE_IMAGE=python:3.12-slim DOCKER_TORCH_INDEX=https://download.pytorch.o
 Runs 100% locally on the user's own hardware (₹0 server costs; uses NVIDIA CUDA + `h264_nvenc` when present, or CPU `libx264` + Whisper `int8` automatically).
 
 ### Windows 10 / 11
-- **1-Click `.exe` Installer (End Users):** Download `ViceClip-Studio-Setup.exe` from GitHub Releases and double-click **Install & Launch ViceClip Studio**. Installs per-user into `%LocalAppData%\ViceClip-Studio` (zero UAC admin prompt), registers **ViceClip Studio** in Windows Installed Apps (clean `--uninstall`), creates Desktop & Start Menu shortcuts, configures Python/Node/FFmpeg/PyTorch/UI automatically, and launches **`ViceClipStudio.exe`**.
+- **1-Click `.exe` Installer (End Users):** Download `ViceClip-Studio-Setup.exe` from GitHub Releases and double-click **Install & Start ViceClip Studio**. Bundles the prebuilt Studio UI (`backend/webui/` — zero Node.js build required on user PCs), installs per-user into `%LocalAppData%\ViceClip-Studio` (zero UAC admin prompt), registers **ViceClip Studio** in Windows Installed Apps (clean `--uninstall`), creates Desktop & Start Menu shortcuts, configures Python/FFmpeg/PyTorch automatically, and opens **`http://127.0.0.1:8000`** inside **`ViceClipStudio.exe`**.
 - **From Cloned Repo:** Double-click **`setup.bat`** then **`start.bat`**.
 
 ### Build Windows `.exe` & Portable Zip Locally

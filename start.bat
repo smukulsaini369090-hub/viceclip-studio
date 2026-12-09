@@ -49,8 +49,14 @@ REM -- 4. Launch FastAPI Backend -----------------------------------------------
 echo   Starting FastAPI Backend on http://127.0.0.1:8000 ...
 start "VICECLIP STUDIO — Backend (FastAPI)" cmd /k "cd /d "%~dp0" && set PYTHONPATH=backend && .venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000"
 
-REM -- 5. Build frontend once if missing, then launch production Next.js -------
-if exist "frontend\package.json" (
+REM -- 5. Choose Single-Port Prebuilt UI (:8000) vs Source Frontend (:3000) ----
+set "OPEN_URL=http://127.0.0.1:8000"
+if exist "backend\webui\index.html" (
+    echo   [OK] Prebuilt Web UI detected — single-port mode on http://127.0.0.1:8000
+) else if exist "frontend\out\index.html" (
+    echo   [OK] Exported Web UI detected — single-port mode on http://127.0.0.1:8000
+) else if exist "frontend\package.json" (
+    set "OPEN_URL=http://localhost:3000"
     if not exist "frontend\.next\BUILD_ID" (
         echo   Building Next.js production bundle (first run)...
         call npm --prefix frontend run build
@@ -68,13 +74,13 @@ REM -- 6. Wait for Backend /api/health before opening browser ------------------
 echo   Waiting for backend readiness...
 powershell.exe -NoProfile -Command "for ($i=0; $i -lt 25; $i++) { try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/api/health' -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 0 } } catch {}; Start-Sleep -Seconds 1 }"
 
-echo   Opening VICECLIP STUDIO at http://localhost:3000 ...
-start "" "http://localhost:3000"
+echo   Opening VICECLIP STUDIO at %OPEN_URL% ...
+start "" "%OPEN_URL%"
 
 echo.
 echo   ================================================================
 echo     VICECLIP STUDIO IS LIVE!
-echo       * Web Studio : http://localhost:3000
+echo       * Web Studio : %OPEN_URL%
 echo       * Backend API: http://127.0.0.1:8000
 echo   ================================================================
 echo.

@@ -1,16 +1,48 @@
 <#
 .SYNOPSIS
-    Compiles ViceClipStudio.exe (native launcher) and ViceClip-Studio-Setup.exe
-    (self-contained 1-click GUI Windows installer) into dist/ using built-in
-    Windows .NET Framework 4.x csc.exe — zero third-party installer SDK required.
+    Compiles prebuilt static WebUI (backend/webui/) if needed, then generates
+    ViceClipStudio.exe and ViceClip-Studio-Setup.exe into dist/ using built-in
+    Windows .NET Framework 4.x csc.exe.
 #>
 
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $DistDir = Join-Path $Root "dist"
 $InstallerDir = Join-Path $Root "installer"
+$WebUiDir = Join-Path $Root "backend\webui"
+$FrontendDir = Join-Path $Root "frontend"
 
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+
+# 0. Pre-export single-port static WebUI into backend/webui/ so end users need zero Node.js builds
+$prevExport = $env:NEXT_EXPORT
+try {
+    if (Test-Path (Join-Path $FrontendDir "package.json")) {
+        Write-Host "Exporting static Studio UI for single-port bundle..." -ForegroundColor Cyan
+        $env:NEXT_EXPORT = "1"
+        Push-Location $FrontendDir
+        try {
+            if (-not (Test-Path "node_modules")) {
+                if (Test-Path "package-lock.json") { npm ci } else { npm install }
+                if ($LASTEXITCODE -ne 0) { throw "npm install failed in frontend/" }
+            }
+            npm run build
+            if ($LASTEXITCODE -ne 0) { throw "Static UI export (NEXT_EXPORT=1 npm run build) failed" }
+        } finally {
+            Pop-Location
+        }
+        $outDir = Join-Path $FrontendDir "out"
+        if (-not (Test-Path (Join-Path $outDir "index.html"))) {
+            throw "Static export did not produce frontend\out\index.html"
+        }
+        if (Test-Path $WebUiDir) { Remove-Item -Recurse -Force $WebUiDir }
+        New-Item -ItemType Directory -Force -Path $WebUiDir | Out-Null
+        Copy-Item -Recurse -Force (Join-Path $outDir "*") $WebUiDir
+        Write-Host "[OK] Copied prebuilt static WebUI -> backend\webui\" -ForegroundColor Green
+    }
+} finally {
+    $env:NEXT_EXPORT = $prevExport
+}
 
 # 1. Generate crisp multi-size .ico badge
 $pyExe = Join-Path $Root ".venv\Scripts\python.exe"
@@ -22,7 +54,7 @@ if (-not (Test-Path $pyExe)) {
 & $pyExe (Join-Path $InstallerDir "generate_icon.py")
 if ($LASTEXITCODE -ne 0) { throw "generate_icon.py failed" }
 
-# 2. Build clean source archive (dist\ViceClip-Studio-Portable.zip)
+# 2. Build clean source archive + prebuilt backend\webui (dist\ViceClip-Studio-Portable.zip)
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build_portable.ps1")
 if ($LASTEXITCODE -ne 0) { throw "build_portable.ps1 failed" }
 

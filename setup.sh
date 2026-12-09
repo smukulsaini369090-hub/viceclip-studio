@@ -8,14 +8,19 @@ echo "============================================================"
 echo "  VICECLIP STUDIO — Universal macOS / Linux 1-Click Setup"
 echo "============================================================"
 
+HAS_PREBUILT_UI=0
+if [ -f "$ROOT_DIR/backend/webui/index.html" ] || [ -f "$ROOT_DIR/frontend/out/index.html" ]; then
+  HAS_PREBUILT_UI=1
+fi
+
 # 1. Check / install base tools on macOS (Homebrew) or Debian/Ubuntu
-if ! command -v python3 >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
+if ! command -v python3 >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1 || { [ "$HAS_PREBUILT_UI" -eq 0 ] && ! command -v node >/dev/null 2>&1; }; then
   if command -v brew >/dev/null 2>&1; then
     echo "[*] Installing missing tools via Homebrew..."
-    brew install python@3.12 node ffmpeg || true
+    brew install python@3.12 ffmpeg deno || brew install python@3.12 node ffmpeg || true
   elif command -v apt-get >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
     echo "[*] Installing missing tools via apt-get..."
-    sudo apt-get update && sudo apt-get install -y python3 python3-venv python3-pip nodejs npm ffmpeg libsndfile1 || true
+    sudo apt-get update && sudo apt-get install -y python3 python3-venv python3-pip ffmpeg libsndfile1 nodejs npm || true
   fi
 fi
 
@@ -35,11 +40,15 @@ if [ -z "$PY_BIN" ]; then
 fi
 echo "[OK] Python: $PY_BIN ($($PY_BIN --version))"
 
-if ! command -v node >/dev/null 2>&1; then
-  echo "[ERROR] Node.js 18+ is required."
+if [ "$HAS_PREBUILT_UI" -eq 0 ] && ! command -v node >/dev/null 2>&1; then
+  echo "[ERROR] Node.js 18+ is required to build UI from source."
   exit 1
 fi
-echo "[OK] Node.js: $(node --version)"
+if command -v node >/dev/null 2>&1; then
+  echo "[OK] Node.js: $(node --version)"
+elif command -v deno >/dev/null 2>&1; then
+  echo "[OK] Deno: $(deno --version | head -n 1)"
+fi
 
 # 2. Create .venv & install backend
 if [ ! -x "$ROOT_DIR/.venv/bin/python" ]; then
@@ -74,8 +83,10 @@ if [ ! -f "$ROOT_DIR/.env" ] && [ -f "$ROOT_DIR/.env.example" ]; then
   fi
 fi
 
-# 4. Frontend production build
-if [ -d "$ROOT_DIR/frontend" ]; then
+# 4. Frontend production build (skipped automatically when prebuilt WebUI exists)
+if [ "$HAS_PREBUILT_UI" -eq 1 ]; then
+  echo "[OK] Prebuilt single-port Studio UI detected (skipping Node.js build)"
+elif [ -d "$ROOT_DIR/frontend" ]; then
   if [ -f "$ROOT_DIR/frontend/package-lock.json" ]; then
     npm --prefix "$ROOT_DIR/frontend" ci
   else

@@ -9,7 +9,13 @@ if [ ! -x "$ROOT_DIR/.venv/bin/python" ]; then
   bash "$ROOT_DIR/setup.sh"
 fi
 
-if [ ! -f "$ROOT_DIR/frontend/.next/BUILD_ID" ]; then
+OPEN_URL="http://127.0.0.1:8000"
+HAS_PREBUILT_UI=0
+if [ -f "$ROOT_DIR/backend/webui/index.html" ] || [ -f "$ROOT_DIR/frontend/out/index.html" ]; then
+  HAS_PREBUILT_UI=1
+fi
+
+if [ "$HAS_PREBUILT_UI" -eq 0 ] && [ ! -f "$ROOT_DIR/frontend/.next/BUILD_ID" ]; then
   npm --prefix "$ROOT_DIR/frontend" run build
 fi
 
@@ -33,15 +39,18 @@ for _ in $(seq 1 25); do
   sleep 1
 done
 
-npm --prefix "$ROOT_DIR/frontend" run start &
-FRONTEND_PID=$!
-
-sleep 2
-if command -v open >/dev/null 2>&1; then
-  open "http://localhost:3000" >/dev/null 2>&1 || true
-elif command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "http://localhost:3000" >/dev/null 2>&1 || true
+if [ "$HAS_PREBUILT_UI" -eq 0 ]; then
+  OPEN_URL="http://localhost:3000"
+  npm --prefix "$ROOT_DIR/frontend" run start &
+  FRONTEND_PID=$!
+  sleep 2
 fi
 
-echo "[LIVE] Studio: http://localhost:3000  |  Backend: http://127.0.0.1:8000 (Ctrl+C to stop)"
+if command -v open >/dev/null 2>&1; then
+  open "$OPEN_URL" >/dev/null 2>&1 || true
+elif command -v xdg-open >/dev/null 2>&1; then
+  xdg-open "$OPEN_URL" >/dev/null 2>&1 || true
+fi
+
+echo "[LIVE] Studio: $OPEN_URL  |  Backend: http://127.0.0.1:8000 (Ctrl+C to stop)"
 wait

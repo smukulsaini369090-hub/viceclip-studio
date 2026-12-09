@@ -1,15 +1,13 @@
 <#
 .SYNOPSIS
-    VICECLIP STUDIO — Zero-Prereq 1-Click Universal Windows 10/11 Setup
+    VICECLIP STUDIO - Simple 1-Click Windows 10/11 Setup
 
 .DESCRIPTION
-    1. Auto-installs Python 3.12, Node.js LTS, and Gyan FFmpeg via winget if missing
-    2. Creates isolated .venv virtual environment
-    3. Auto-detects NVIDIA GPU -> PyTorch CUDA 12.4, or installs PyTorch CPU fallback
-    4. Installs backend Python requirements & generates default SFX/music assets
-    5. Builds production Next.js frontend bundle (fast startup via start.bat)
-    6. Configures .env (setting Whisper CPU mode automatically on non-NVIDIA laptops)
-    7. Creates a Desktop shortcut ("ViceClip Studio.lnk") for 1-click launch
+    1. Ensures Python 3.11+ & .venv virtual environment (auto-installs via winget if missing)
+    2. Detects NVIDIA GPU -> CUDA 12.4 PyTorch, or lightweight CPU runtime fallback
+    3. Installs FFmpeg & lightweight Deno JS helper for YouTube extraction
+    4. Uses prebuilt single-port Studio UI when bundled (zero Node.js build on user PC)
+       or builds frontend/ if run from a raw source clone, then creates Desktop shortcut
 #>
 
 $ErrorActionPreference = "Stop"
@@ -52,11 +50,11 @@ function Install-WingetPackage {
 }
 
 Write-Host ""
-Write-Host "  VICECLIP STUDIO — Universal Windows 10/11 1-Click Setup" -ForegroundColor Magenta
+Write-Host "  VICECLIP STUDIO - Universal Windows 10/11 1-Click Setup" -ForegroundColor Magenta
 Write-Host ""
 
-# -- 1. PYTHON CHECK & AUTO-INSTALL ------------------------------------------
-Write-Step "1/8  Checking / Installing Python 3.11+"
+# -- 1. PYTHON & VIRTUAL ENVIRONMENT ------------------------------------------
+Write-Step "1/4  Checking Python 3.11+ & Virtual Environment"
 
 function Find-PythonCmd {
     $candidates = @(
@@ -104,26 +102,23 @@ if (-not $pyInfo) {
 $PythonCmd = $pyInfo.Cmd
 Write-Ok "Using Python: $($pyInfo.Version) ($PythonCmd)"
 
-# -- 2. NODE.JS CHECK & AUTO-INSTALL -----------------------------------------
-Write-Step "2/8  Checking / Installing Node.js LTS"
-
-$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-if (-not $nodeCmd) {
-    [void](Install-WingetPackage -PackageId "OpenJS.NodeJS.LTS" -DisplayName "Node.js LTS")
+$hasPrebuiltUi = (Test-Path (Join-Path $ProjectRoot "backend\webui\index.html")) -or (Test-Path (Join-Path $ProjectRoot "frontend\out\index.html"))
+if (-not $hasPrebuiltUi) {
     $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-    if (-not $nodeCmd -and (Test-Path "C:\Program Files\nodejs\node.exe")) {
-        $env:PATH = "C:\Program Files\nodejs;" + $env:PATH
+    if (-not $nodeCmd) {
+        [void](Install-WingetPackage -PackageId "OpenJS.NodeJS.LTS" -DisplayName "Node.js LTS")
         $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if (-not $nodeCmd -and (Test-Path "C:\Program Files\nodejs\node.exe")) {
+            $env:PATH = "C:\Program Files\nodejs;" + $env:PATH
+            $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        }
     }
+    if (-not $nodeCmd) {
+        Write-Fail "Node.js v18+ is required to build UI from source. Install from https://nodejs.org/"
+        exit 1
+    }
+    Write-Ok "Node.js detected: $(& node --version)"
 }
-if (-not $nodeCmd) {
-    Write-Fail "Node.js v18+ is required (also powers yt-dlp YouTube JS extraction). Install from https://nodejs.org/"
-    exit 1
-}
-Write-Ok "Node.js detected: $(& node --version)"
-
-# -- 3. VIRTUAL ENVIRONMENT ---------------------------------------------------
-Write-Step "3/8  Configuring Python Virtual Environment (.venv)"
 
 $VenvDir = Join-Path $ProjectRoot ".venv"
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
@@ -148,8 +143,8 @@ if (Test-Path $VenvPython) {
 
 & $VenvPython -m pip install --upgrade pip setuptools wheel --quiet
 
-# -- 4. PYTORCH CUDA / CPU DETECTION ------------------------------------------
-Write-Step "4/8  Hardware Detection & PyTorch Installation"
+# -- 2. HARDWARE DETECTION & AI ENGINE PACKAGES -------------------------------
+Write-Step "2/4  Detecting GPU / CPU & Installing AI Engine"
 
 $hasNvidia = $false
 try {
@@ -174,7 +169,7 @@ if (-not $torchReady) {
         Write-Host "  Installing PyTorch with CUDA 12.4..." -ForegroundColor Gray
         & $VenvPip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
     } else {
-        Write-Warn "No NVIDIA GPU detected — installing PyTorch CPU runtime (libx264 + Whisper CPU)."
+        Write-Warn "No NVIDIA GPU detected - installing PyTorch CPU runtime (libx264 + Whisper CPU)."
         & $VenvPip install torch torchvision torchaudio
     }
     if ($LASTEXITCODE -ne 0) {
@@ -183,9 +178,7 @@ if (-not $torchReady) {
     }
 }
 
-# -- 5. BACKEND REQUIREMENTS --------------------------------------------------
-Write-Step "5/8  Installing Backend Python Dependencies"
-
+Write-Host "  Installing backend Python packages (first install downloads ~1-2 GB)..." -ForegroundColor Gray
 $reqFile = Join-Path $ProjectRoot "backend\requirements.txt"
 if (-not (Test-Path $reqFile)) {
     Write-Fail "backend\requirements.txt not found!"
@@ -198,8 +191,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Ok "Backend dependencies installed"
 
-# -- 6. FFMPEG CHECK & AUTO-INSTALL -------------------------------------------
-Write-Step "6/8  Checking / Installing FFmpeg"
+# -- 3. FFMPEG, YOUTUBE JS HELPER & CONFIG ------------------------------------
+Write-Step "3/4  Checking FFmpeg & Generating Audio Assets"
 
 function Find-FFmpegBin {
     $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
@@ -223,8 +216,10 @@ if ($ffPath) {
     Write-Warn "FFmpeg auto-install skipped. Install anytime with: winget install Gyan.FFmpeg"
 }
 
-# -- 7. AUDIO ASSETS & .ENV CONFIGURATION -------------------------------------
-Write-Step "7/8  Generating Assets & Environment Config"
+$jsOk = (Get-Command node -ErrorAction SilentlyContinue) -or (Get-Command deno -ErrorAction SilentlyContinue)
+if (-not $jsOk) {
+    [void](Install-WingetPackage -PackageId "DenoLand.Deno" -DisplayName "Deno JS runtime (for yt-dlp)")
+}
 
 $assetScript = Join-Path $ProjectRoot "backend\scripts\generate_default_assets.py"
 if (Test-Path $assetScript) {
@@ -246,31 +241,35 @@ if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {
     Write-Ok "Initialized .env from .env.example"
 }
 
-# -- 8. FRONTEND INSTALL, PRODUCTION BUILD & DESKTOP SHORTCUT -----------------
-Write-Step "8/8  Building Production UI & Creating Desktop Shortcut"
+# -- 4. STUDIO UI & DESKTOP SHORTCUT ------------------------------------------
+Write-Step "4/4  Preparing Web Studio UI & Desktop Shortcut"
 
-$frontendDir = Join-Path $ProjectRoot "frontend"
-if (Test-Path (Join-Path $frontendDir "package.json")) {
-    Push-Location $frontendDir
-    try {
-        if (Test-Path "package-lock.json") {
-            npm ci
-        } else {
-            npm install
+if ($hasPrebuiltUi) {
+    Write-Ok "Prebuilt single-port Studio UI ready (skipping Node.js build)"
+} else {
+    $frontendDir = Join-Path $ProjectRoot "frontend"
+    if (Test-Path (Join-Path $frontendDir "package.json")) {
+        Push-Location $frontendDir
+        try {
+            if (Test-Path "package-lock.json") {
+                npm ci
+            } else {
+                npm install
+            }
+            if ($LASTEXITCODE -ne 0) {
+                Write-Fail "Frontend npm install failed (exit $LASTEXITCODE)."
+                exit $LASTEXITCODE
+            }
+            npm run build
+            if ($LASTEXITCODE -ne 0) {
+                Write-Fail "Frontend production build failed (exit $LASTEXITCODE)."
+                exit $LASTEXITCODE
+            }
+        } finally {
+            Pop-Location
         }
-        if ($LASTEXITCODE -ne 0) {
-            Write-Fail "Frontend npm install failed (exit $LASTEXITCODE)."
-            exit $LASTEXITCODE
-        }
-        npm run build
-        if ($LASTEXITCODE -ne 0) {
-            Write-Fail "Frontend production build failed (exit $LASTEXITCODE)."
-            exit $LASTEXITCODE
-        }
-    } finally {
-        Pop-Location
+        Write-Ok "Production Next.js UI built successfully"
     }
-    Write-Ok "Production Next.js UI built successfully"
 }
 
 try {

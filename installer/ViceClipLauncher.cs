@@ -15,6 +15,8 @@ namespace ViceClipLauncher
     public class LauncherForm : Form
     {
         private readonly string _rootDir;
+        private readonly bool _singlePortMode;
+        private readonly string _studioUrl;
         private readonly Label _statusLabel;
         private readonly TextBox _logBox;
         private readonly Button _openBtn;
@@ -38,10 +40,14 @@ namespace ViceClipLauncher
         public LauncherForm(string rootDir)
         {
             _rootDir = rootDir;
+            _singlePortMode =
+                File.Exists(Path.Combine(_rootDir, "backend", "webui", "index.html")) ||
+                File.Exists(Path.Combine(_rootDir, "frontend", "out", "index.html"));
+            _studioUrl = _singlePortMode ? "http://127.0.0.1:8000" : "http://localhost:3000";
 
-            this.Text = "ViceClip Studio — Workstation Engine";
-            this.Size = new Size(580, 420);
-            this.MinimumSize = new Size(520, 380);
+            this.Text = "ViceClip Studio";
+            this.Size = new Size(560, 400);
+            this.MinimumSize = new Size(500, 360);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.BackColor = BgDark;
             this.ForeColor = TextMain;
@@ -66,19 +72,19 @@ namespace ViceClipLauncher
             this.Controls.Add(title);
 
             _statusLabel = new Label();
-            _statusLabel.Text = "Initializing engine...";
-            _statusLabel.Font = new Font("Consolas", 9.5f, FontStyle.Bold);
+            _statusLabel.Text = "Starting ViceClip Studio...";
+            _statusLabel.Font = new Font("Segoe UI Semibold", 9.5f);
             _statusLabel.ForeColor = Amber;
             _statusLabel.Location = new Point(20, 44);
-            _statusLabel.Size = new Size(520, 22);
+            _statusLabel.Size = new Size(500, 22);
             this.Controls.Add(_statusLabel);
 
             Label pathLabel = new Label();
-            pathLabel.Text = "Install Dir: " + _rootDir;
-            pathLabel.Font = new Font("Consolas", 8.5f);
+            pathLabel.Text = "Studio URL: " + _studioUrl + "  ·  Folder: " + _rootDir;
+            pathLabel.Font = new Font("Consolas", 8f);
             pathLabel.ForeColor = TextMuted;
             pathLabel.Location = new Point(20, 68);
-            pathLabel.Size = new Size(520, 18);
+            pathLabel.Size = new Size(500, 18);
             this.Controls.Add(pathLabel);
 
             _logBox = new TextBox();
@@ -89,28 +95,28 @@ namespace ViceClipLauncher
             _logBox.ForeColor = TextMain;
             _logBox.BorderStyle = BorderStyle.FixedSingle;
             _logBox.Font = new Font("Consolas", 8.5f);
-            _logBox.Location = new Point(20, 96);
-            _logBox.Size = new Size(524, 212);
+            _logBox.Location = new Point(20, 94);
+            _logBox.Size = new Size(504, 198);
             _logBox.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             this.Controls.Add(_logBox);
 
-            int btnY = 324;
+            int btnY = 306;
             _openBtn = CreateButton("Open Studio", 20, btnY, 130, true);
-            _openBtn.Click += delegate { OpenBrowser("http://localhost:3000"); };
+            _openBtn.Click += delegate { OpenBrowser(_studioUrl); };
             _openBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             this.Controls.Add(_openBtn);
 
-            _outputsBtn = CreateButton("Outputs Folder", 160, btnY, 125, false);
+            _outputsBtn = CreateButton("Saved Shorts", 160, btnY, 120, false);
             _outputsBtn.Click += delegate { OpenOutputsFolder(); };
             _outputsBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             this.Controls.Add(_outputsBtn);
 
-            _repairBtn = CreateButton("Repair / Update", 295, btnY, 125, false);
+            _repairBtn = CreateButton("Repair Setup", 290, btnY, 118, false);
             _repairBtn.Click += delegate { RunRepairSetupAsync(); };
             _repairBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             this.Controls.Add(_repairBtn);
 
-            _exitBtn = CreateButton("Stop & Exit", 430, btnY, 114, false);
+            _exitBtn = CreateButton("Quit App", 418, btnY, 106, false);
             _exitBtn.Click += delegate { this.Close(); };
             _exitBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             this.Controls.Add(_exitBtn);
@@ -123,7 +129,7 @@ namespace ViceClipLauncher
 
             this.Shown += delegate
             {
-                Thread t = new Thread(StartWorkflow);
+                Thread t = new Thread((ThreadStart)StartWorkflow);
                 t.IsBackground = true;
                 t.Start();
             };
@@ -196,9 +202,16 @@ namespace ViceClipLauncher
                             if (File.Exists(Path.Combine(bin, "ffmpeg.exe"))) extra.Add(bin);
                         }
                     }
+                    string[] denoDirs = Directory.GetDirectories(wingetPkgs, "DenoLand.Deno*");
+                    foreach (string d in denoDirs)
+                    {
+                        if (File.Exists(Path.Combine(d, "deno.exe"))) extra.Add(d);
+                    }
                 }
                 catch { }
             }
+            string denoProfile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".deno", "bin");
+            if (Directory.Exists(denoProfile)) extra.Add(denoProfile);
             string nodeDefault = @"C:\Program Files\nodejs";
             if (Directory.Exists(nodeDefault)) extra.Add(nodeDefault);
             string venvScripts = Path.Combine(_rootDir, ".venv", "Scripts");
@@ -214,65 +227,54 @@ namespace ViceClipLauncher
         {
             try
             {
-                if (IsEndpointAlive("http://127.0.0.1:8000/api/health") && IsEndpointAlive("http://localhost:3000"))
+                if (IsEndpointAlive("http://127.0.0.1:8000/api/health") && (_singlePortMode || IsEndpointAlive("http://localhost:3000")))
                 {
-                    LogLine("[OK] ViceClip Studio servers already running.");
-                    SetStatus("LIVE · Connected to existing servers (http://localhost:3000)", Emerald);
-                    OpenBrowser("http://localhost:3000");
+                    LogLine("[OK] ViceClip Studio is already running.");
+                    SetStatus("Running cleanly at " + _studioUrl, Emerald);
+                    OpenBrowser(_studioUrl);
                     return;
                 }
 
                 string venvPy = Path.Combine(_rootDir, ".venv", "Scripts", "python.exe");
                 if (!File.Exists(venvPy))
                 {
-                    SetStatus("First-time setup required — running setup.ps1...", Amber);
-                    LogLine("[INFO] .venv not found. Executing automated setup...");
+                    SetStatus("First-time setup required — configuring app...", Amber);
+                    LogLine("[INFO] .venv not found. Running setup...");
                     int setupCode = RunPowerShellSetup();
                     if (setupCode != 0)
                     {
-                        SetStatus("Setup failed (exit " + setupCode + "). Check log above.", Color.IndianRed);
+                        SetStatus("Setup failed (exit " + setupCode + "). Check log below.", Color.IndianRed);
                         return;
                     }
                 }
 
                 string runtimePath = BuildRuntimePath();
-                string backendDir = Path.Combine(_rootDir, "backend");
-                string frontendDir = Path.Combine(_rootDir, "frontend");
-                string buildId = Path.Combine(frontendDir, ".next", "BUILD_ID");
-
-                if (!File.Exists(buildId) && File.Exists(Path.Combine(frontendDir, "package.json")))
-                {
-                    SetStatus("Building Next.js production UI (first run)...", Amber);
-                    LogLine("[INFO] Building frontend production bundle...");
-                    int bCode = RunCommandLogged("cmd.exe", "/c npm run build", frontendDir, runtimePath);
-                    if (bCode != 0)
-                    {
-                        LogLine("[WARN] Production build failed (" + bCode + "); falling back to dev server.");
-                    }
-                }
-
-                SetStatus("Starting FastAPI backend & Next.js Studio...", Amber);
-                LogLine("[START] Booting FastAPI GPU backend on http://127.0.0.1:8000 ...");
+                SetStatus("Starting ViceClip Studio...", Amber);
+                LogLine("[START] Booting single-port Studio engine on http://127.0.0.1:8000 ...");
                 _backendProc = StartManagedProcess(
                     venvPy,
                     "-m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000",
                     _rootDir,
                     runtimePath,
-                    "[API] "
+                    "[APP] "
                 );
 
-                string feArgs = File.Exists(buildId) ? "/c npm run start" : "/c npm run dev";
-                LogLine("[START] Booting Next.js UI on http://localhost:3000 ...");
-                _frontendProc = StartManagedProcess(
-                    "cmd.exe",
-                    feArgs,
-                    frontendDir,
-                    runtimePath,
-                    "[UI]  "
-                );
+                if (!_singlePortMode)
+                {
+                    string frontendDir = Path.Combine(_rootDir, "frontend");
+                    string buildId = Path.Combine(frontendDir, ".next", "BUILD_ID");
+                    if (!File.Exists(buildId) && File.Exists(Path.Combine(frontendDir, "package.json")))
+                    {
+                        SetStatus("Building UI (dev fallback)...", Amber);
+                        RunCommandLogged("cmd.exe", "/c npm run build", frontendDir, runtimePath);
+                    }
+                    string feArgs = File.Exists(buildId) ? "/c npm run start" : "/c npm run dev";
+                    LogLine("[START] Booting Next.js UI on http://localhost:3000 ...");
+                    _frontendProc = StartManagedProcess("cmd.exe", feArgs, frontendDir, runtimePath, "[UI]  ");
+                }
 
                 bool backendReady = false;
-                bool frontendReady = false;
+                bool frontendReady = _singlePortMode;
                 for (int i = 0; i < 60; i++)
                 {
                     if (_shuttingDown) return;
@@ -282,25 +284,25 @@ namespace ViceClipLauncher
                     Thread.Sleep(500);
                 }
 
-                if (backendReady || frontendReady)
+                if (backendReady)
                 {
-                    SetStatus("LIVE · http://localhost:3000  (Closing this window stops the engine)", Emerald);
-                    LogLine("[READY] ViceClip Studio is live! Opening http://localhost:3000 ...");
+                    SetStatus("LIVE · Close this window anytime to stop the app", Emerald);
+                    LogLine("[READY] ViceClip Studio is ready! Opening " + _studioUrl + " ...");
                     if (!_browserOpened)
                     {
                         _browserOpened = true;
-                        OpenBrowser("http://localhost:3000");
+                        OpenBrowser(_studioUrl);
                     }
                 }
                 else
                 {
-                    SetStatus("Timeout waiting for local servers — check logs above.", Color.IndianRed);
+                    SetStatus("Startup took too long — review logs below.", Color.IndianRed);
                 }
             }
             catch (Exception ex)
             {
                 LogLine("[ERROR] " + ex.Message);
-                SetStatus("Startup error — see log above.", Color.IndianRed);
+                SetStatus("Startup error — see log below.", Color.IndianRed);
             }
         }
 
@@ -469,12 +471,17 @@ namespace ViceClipLauncher
                 return RunUninstall(exeDir, silent);
             }
 
+            bool hasStatic =
+                File.Exists(Path.Combine(exeDir, "backend", "webui", "index.html")) ||
+                File.Exists(Path.Combine(exeDir, "frontend", "out", "index.html"));
+            string studioUrl = hasStatic ? "http://127.0.0.1:8000" : "http://localhost:3000";
+
             bool createdNew;
             using (Mutex mutex = new Mutex(true, "Local\\ViceClipStudioLauncherMutex", out createdNew))
             {
                 if (!createdNew)
                 {
-                    try { Process.Start(new ProcessStartInfo("http://localhost:3000") { UseShellExecute = true }); } catch { }
+                    try { Process.Start(new ProcessStartInfo(studioUrl) { UseShellExecute = true }); } catch { }
                     return 0;
                 }
                 Application.EnableVisualStyles();
@@ -489,7 +496,7 @@ namespace ViceClipLauncher
             if (!silent)
             {
                 DialogResult res = MessageBox.Show(
-                    "Uninstall ViceClip Studio from:\n" + installDir + "\n\nNote: This will remove installed files, shortcuts, and app registration.",
+                    "Uninstall ViceClip Studio from:\n" + installDir + "\n\nThis removes the app, shortcuts, and Windows entry.",
                     "Uninstall ViceClip Studio",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question
