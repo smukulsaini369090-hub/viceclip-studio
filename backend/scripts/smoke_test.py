@@ -195,7 +195,7 @@ def test_synthetic_render() -> bool:
     try:
         from app.config import get_settings
         from app.core.ass_captions import generate_ass_file
-        from app.core.framing_engine import compile_framing_filter
+        from app.core.framing_engine import BoundingBox, compile_framing_filter
         from app.core.nvenc_renderer import extract_cover_thumbnail_sync, render_short_sync
         from app.db.models import CropOverride, TranscriptSegment
 
@@ -248,7 +248,7 @@ def test_synthetic_render() -> bool:
         framing_filter = compile_framing_filter(
             is_split_screen=False,
             facecam_box=None,
-            gameplay_box=type("BBox", (), {"x": 0.3418, "y": 0.0, "w": 0.3164, "h": 1.0})(),
+            gameplay_box=BoundingBox(x=0.3418, y=0.0, w=0.3164, h=1.0),
             use_blurred_backdrop=False,
         )
 

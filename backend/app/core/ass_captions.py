@@ -94,6 +94,18 @@ THEMES: dict[str, CaptionTheme] = {
 }
 
 
+def _escape_ass_text(text: str) -> str:
+    """Escape ASS control braces and line breaks so raw transcript words never corrupt styles."""
+    return (
+        text.replace("{", "(")
+        .replace("}", ")")
+        .replace("\\", "")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .strip()
+    )
+
+
 def _format_ass_time(seconds: float) -> str:
     """Format seconds into ASS timestamp: H:MM:SS.cs"""
     seconds = max(0.0, seconds)
@@ -133,9 +145,9 @@ PlayResY: {canvas_height}
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{theme.font_name},{theme.font_size},{theme.primary_color},&H000000FF,{theme.outline_color},{theme.back_color},{theme.bold},0,0,0,100,100,1,0,1,{theme.outline_width},{theme.shadow_depth},2,60,60,420,1
-Style: ActiveWord,{theme.font_name},{int(theme.font_size * 1.15)},{theme.highlight_color},&H000000FF,{theme.outline_color},{theme.back_color},{theme.bold},0,0,0,105,105,1,0,1,{theme.outline_width + 1},{theme.shadow_depth + 1},2,60,60,420,1
-Style: TopBanner,Arial Black,46,{theme.banner_text_color},&H000000FF,&H00000000,{theme.banner_bg_color},1,0,0,0,100,100,2,0,3,10,0,8,40,40,160,1
+Style: Default,{theme.font_name},{theme.font_size},{theme.primary_color},&H000000FF,{theme.outline_color},{theme.back_color},{theme.bold},0,0,0,100,100,1,0,1,{theme.outline_width},{theme.shadow_depth},2,60,60,470,1
+Style: ActiveWord,{theme.font_name},{int(theme.font_size * 1.15)},{theme.highlight_color},&H000000FF,{theme.outline_color},{theme.back_color},{theme.bold},0,0,0,105,105,1,0,1,{theme.outline_width + 1},{theme.shadow_depth + 1},2,60,60,470,1
+Style: TopBanner,Arial Black,46,{theme.banner_text_color},&H000000FF,&H00000000,{theme.banner_bg_color},1,0,0,0,100,100,2,0,3,10,0,8,40,40,180,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -143,19 +155,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     events: list[str] = []
 
-    # 1. 3-Second Top Curiosity Banner
+    # 1. 3-Second Top Curiosity Banner (placed safely below top platform header UI)
     if top_banner_text and top_banner_text.strip():
-        banner_clean = top_banner_text.strip().upper()
-        # Animated pop-in: scale from 80% to 100% in first 200ms
+        banner_clean = _escape_ass_text(top_banner_text).upper()
+        # Animated pop-in: scale from 85% to 100% in first 180ms
         banner_event = (
             f"Dialogue: 1,0:00:00.00,0:00:03.00,TopBanner,,0,0,0,,"
             f"{{\\fad(150,200)\\fscx85\\fscy85\\t(0,180,\\fscx100\\fscy100)}} {banner_clean} "
         )
         events.append(banner_event)
 
-    # 2. Word-Level Spoken Captions with Active Highlight
+    # 2. Word-Level Spoken Captions with Active Highlight (monotonic non-overlapping timings)
     if segments:
-        # Group segments into small rhythmic phrases (3-5 words)
         phrases: list[list[TranscriptSegment]] = []
         current_phrase: list[TranscriptSegment] = []
 
@@ -168,31 +179,38 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if current_phrase:
             phrases.append(current_phrase)
 
-        # Build active word events for each phrase
+        flat_words = [w for p in phrases for w in p]
+        word_cursor = 0
+
         for phrase in phrases:
             if not phrase:
                 continue
 
-            phrase_start = phrase[0].start
-            phrase_end = phrase[-1].end
-
-            # For each word in the phrase, render the phrase with that specific word highlighted
             for i, target_word in enumerate(phrase):
-                w_start = _format_ass_time(target_word.start)
-                w_end = _format_ass_time(target_word.end)
+                next_word_start = (
+                    flat_words[word_cursor + 1].start
+                    if word_cursor + 1 < len(flat_words)
+                    else target_word.end + 0.1
+                )
+                w_start_sec = max(0.0, target_word.start)
+                w_end_sec = min(max(w_start_sec + 0.04, target_word.end), max(w_start_sec + 0.04, next_word_start))
+                w_start = _format_ass_time(w_start_sec)
+                w_end = _format_ass_time(w_end_sec)
+                word_cursor += 1
 
                 text_parts: list[str] = []
                 for j, word_seg in enumerate(phrase):
-                    word_str = word_seg.text.upper()
+                    word_str = _escape_ass_text(word_seg.text).upper()
+                    if not word_str:
+                        continue
                     if i == j:
-                        # Highlighted active word
                         text_parts.append(f"{{\\c{theme.highlight_color}\\fscx112\\fscy112}}{word_str}{{\\r}}")
                     else:
-                        # Inactive words
                         text_parts.append(f"{{\\c{theme.primary_color}}}{word_str}")
 
-                rendered_phrase = " ".join(text_parts)
-                events.append(f"Dialogue: 0,{w_start},{w_end},Default,,0,0,0,,{rendered_phrase}")
+                if text_parts:
+                    rendered_phrase = " ".join(text_parts)
+                    events.append(f"Dialogue: 0,{w_start},{w_end},Default,,0,0,0,,{rendered_phrase}")
 
     with open(out_file, "w", encoding="utf-8") as f:
         f.write(header + "\n".join(events) + "\n")

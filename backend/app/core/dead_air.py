@@ -12,13 +12,8 @@ Removes conversational pauses and awkward dead-air silences > 0.4 s:
 from __future__ import annotations
 
 import asyncio
-import sys
 import logging
-import sys
-import os
-import sys
 import re
-import sys
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -105,28 +100,79 @@ def calculate_keep_intervals(
     total_duration: float,
     silence_intervals: list[SilenceInterval],
     breathing_padding_sec: float = 0.10,
+    window_start: float = 0.0,
 ) -> list[KeepInterval]:
     """
-    Inverts silence intervals into keep intervals with added breathing room.
+    Inverts silence intervals into keep intervals inside `[window_start, total_duration]`
+    with natural breathing padding.
     """
-    if not silence_intervals:
-        return [KeepInterval(start=0.0, end=total_duration)]
+    window_end = max(window_start, total_duration)
+    scoped = [
+        s for s in silence_intervals
+        if s.end > window_start + 0.05 and s.start < window_end - 0.05
+    ]
+    if not scoped:
+        return [KeepInterval(start=window_start, end=window_end)]
 
     keep: list[KeepInterval] = []
-    current_pos = 0.0
+    current_pos = window_start
 
-    for s in silence_intervals:
+    for s in scoped:
         # Keep speech up to silence_start + padding
-        seg_end = min(total_duration, s.start + breathing_padding_sec)
+        seg_end = min(window_end, max(window_start, s.start + breathing_padding_sec))
         if seg_end > current_pos + 0.15:  # skip micro-segments < 150ms
             keep.append(KeepInterval(start=current_pos, end=seg_end))
         # Next segment starts right before silence_end - padding
-        current_pos = max(seg_end, s.end - breathing_padding_sec)
+        current_pos = max(seg_end, min(window_end, s.end - breathing_padding_sec))
 
-    if current_pos < total_duration - 0.15:
-        keep.append(KeepInterval(start=current_pos, end=total_duration))
+    if current_pos < window_end - 0.15:
+        keep.append(KeepInterval(start=current_pos, end=window_end))
 
+    if not keep:
+        return [KeepInterval(start=window_start, end=window_end)]
     return keep
+
+
+def remap_segments_to_keep_intervals(
+    segments: list[TranscriptSegment],
+    keep_intervals: list[KeepInterval],
+    clip_offset_sec: float = 0.0,
+) -> list[TranscriptSegment]:
+    """
+    Remaps pre-cut relative transcript timestamps (0.0 at clip start = clip_offset_sec)
+    to match stitched dead-air-removed output timing so subtitles stay locked to speech.
+    """
+    if not segments or not keep_intervals:
+        return segments
+
+    remapped: list[TranscriptSegment] = []
+    out_cursor = 0.0
+
+    for k in keep_intervals:
+        rel_k_start = k.start - clip_offset_sec
+        rel_k_end = k.end - clip_offset_sec
+        k_dur = max(0.0, rel_k_end - rel_k_start)
+        if k_dur <= 0.0:
+            continue
+
+        for seg in segments:
+            # Match words whose midpoint or overlap falls inside this kept speech span
+            mid = (seg.start + seg.end) * 0.5
+            if (rel_k_start - 0.05) <= mid <= (rel_k_end + 0.05):
+                local_start = max(0.0, seg.start - rel_k_start)
+                local_end = min(k_dur, max(local_start + 0.04, seg.end - rel_k_start))
+                remapped.append(
+                    TranscriptSegment(
+                        text=seg.text,
+                        start=round(out_cursor + local_start, 3),
+                        end=round(out_cursor + local_end, 3),
+                        confidence=seg.confidence,
+                    )
+                )
+
+        out_cursor += k_dur
+
+    return remapped or segments
 
 
 def cut_dead_air_sync(
@@ -136,24 +182,42 @@ def cut_dead_air_sync(
     output_audio: str,
     total_duration: float,
     min_silence_duration: float = 0.40,
-) -> tuple[str, str, float]:
+    clip_offset_sec: float = 0.0,
+    clip_duration_sec: Optional[float] = None,
+) -> tuple[str, str, float, float, list[KeepInterval]]:
     """
-    Applies dead-air trimming to audio/video using FFmpeg select and aselect filters.
-    Returns (cut_video_path, cut_audio_path, new_duration_sec).
+    Applies dead-air trimming strictly within `[clip_offset_sec, window_end]`
+    using FFmpeg select and aselect filters.
+    Returns `(video_path, audio_path, new_duration_sec, new_relative_start_sec, keep_intervals)`.
     """
     settings = get_settings()
     ffmpeg_bin = settings.ffmpeg_path
 
+    window_end = (
+        min(total_duration, clip_offset_sec + clip_duration_sec)
+        if clip_duration_sec is not None
+        else total_duration
+    )
+    window_dur = max(0.5, window_end - clip_offset_sec)
+
     silence = detect_silence_sync(input_audio, min_silence_duration=min_silence_duration)
-    keep = calculate_keep_intervals(total_duration, silence)
+    keep = calculate_keep_intervals(
+        total_duration=window_end,
+        silence_intervals=silence,
+        window_start=clip_offset_sec,
+    )
 
-    # If no significant silence was found, copy inputs directly
-    if len(keep) <= 1 and (not silence or silence[0].duration < min_silence_duration):
-        logger.info("No dead-air cuts needed. Preserving original timing.")
-        return input_video, input_audio, total_duration
+    # Zero-cost skip when no interior dead-air cuts are needed
+    covers_full_window = (
+        len(keep) == 1
+        and abs(keep[0].start - clip_offset_sec) <= 0.15
+        and abs(keep[0].end - window_end) <= 0.15
+    )
+    if covers_full_window:
+        logger.info("No dead-air cuts needed inside clip window. Skipping encode.")
+        return input_video, input_audio, window_dur, clip_offset_sec, keep
 
-    # Build FFmpeg select filter expression:
-    # between(t, s0, e0) + between(t, s1, e1) ...
+    # Build FFmpeg select filter expression strictly for kept speech ranges
     v_expr_parts = [f"between(t,{k.start:.3f},{k.end:.3f})" for k in keep]
     v_expr = "+".join(v_expr_parts)
 
@@ -166,37 +230,60 @@ def cut_dead_air_sync(
         f"[1:a]aselect='{v_expr}',asetpts=N/SR/TB[aout]"
     )
 
+    v_codec_args = (
+        ["-c:v", "h264_nvenc", "-preset", "p1", "-cq", "18"]
+        if settings.nvenc_ok
+        else ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "18"]
+    )
+
     cmd = [
         ffmpeg_bin, "-y", "-loglevel", "error",
         "-i", str(Path(input_video).resolve()),
         "-i", str(Path(input_audio).resolve()),
         "-filter_complex", filter_complex,
         "-map", "[vout]", "-map", "[aout]",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+        *v_codec_args,
         "-c:a", "aac", "-b:a", "192k",
         str(out_v),
     ]
 
     res = _run_cmd(cmd, timeout=120)
+    if res.returncode != 0 and settings.nvenc_ok:
+        # Clean CPU ultrafast fallback if NVENC rejects intermediate parameters
+        cmd_cpu = [
+            ffmpeg_bin, "-y", "-loglevel", "error",
+            "-i", str(Path(input_video).resolve()),
+            "-i", str(Path(input_audio).resolve()),
+            "-filter_complex", filter_complex,
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+            "-c:a", "aac", "-b:a", "192k",
+            str(out_v),
+        ]
+        res = _run_cmd(cmd_cpu, timeout=120)
+
     if res.returncode != 0:
         logger.warning("Dead-air splice failed (%d): %s. Retaining original clips.", res.returncode, res.stderr)
-        return input_video, input_audio, total_duration
+        return input_video, input_audio, window_dur, clip_offset_sec, [KeepInterval(clip_offset_sec, window_end)]
 
-    # Extract separated audio from the cut video
+    # Fast stream-copy audio out of stitched clip (zero re-encode)
     cmd_ext_a = [
         ffmpeg_bin, "-y", "-loglevel", "error",
         "-i", str(out_v),
-        "-vn", "-c:a", "aac", "-b:a", "192k",
+        "-vn", "-c:a", "copy",
         str(out_a),
     ]
-    _run_cmd(cmd_ext_a)
+    res_ext = _run_cmd(cmd_ext_a)
+    if res_ext.returncode != 0 or not out_a.is_file():
+        out_a_path = str(out_v)
+    else:
+        out_a_path = str(out_a)
 
-    # Calculate new duration
     new_duration = sum(k.end - k.start for k in keep)
-    time_saved = total_duration - new_duration
+    time_saved = window_dur - new_duration
     logger.info("Dead-air removed: saved %.2fs (new duration: %.2fs)", time_saved, new_duration)
 
-    return str(out_v), str(out_a), new_duration
+    return str(out_v), out_a_path, new_duration, 0.0, keep
 
 
 async def process_dead_air(
@@ -207,13 +294,13 @@ async def process_dead_air(
     total_duration: float,
     min_silence_duration: float = 0.40,
 ) -> tuple[str, str, float]:
-    """Asynchronous wrapper for dead-air trimming."""
+    """Backwards-compatible asynchronous wrapper for dead-air trimming."""
     out_dir = Path(output_dir)
     out_v = str(out_dir / f"{clip_id}_deadair_cut.mp4")
     out_a = str(out_dir / f"{clip_id}_deadair_cut.m4a")
 
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
+    v, a, dur, _, _ = await loop.run_in_executor(
         None,
         cut_dead_air_sync,
         input_video,
@@ -222,4 +309,52 @@ async def process_dead_air(
         out_a,
         total_duration,
         min_silence_duration,
+        0.0,
+        None,
     )
+    return v, a, dur
+
+
+async def process_dead_air_synced(
+    input_video: str,
+    input_audio: str,
+    output_dir: str,
+    clip_id: str,
+    total_slice_duration: float,
+    clip_offset_sec: float,
+    clip_duration_sec: float,
+    segments: list[TranscriptSegment],
+    min_silence_duration: float = 0.40,
+) -> tuple[str, str, float, float, list[TranscriptSegment]]:
+    """
+    Cuts dead-air strictly inside the active clip range and remaps subtitle timestamps
+    so audio, video, and captions stay frame-locked.
+    """
+    out_dir = Path(output_dir)
+    out_v = str(out_dir / f"{clip_id}_deadair_cut.mp4")
+    out_a = str(out_dir / f"{clip_id}_deadair_cut.m4a")
+
+    loop = asyncio.get_running_loop()
+    cut_v, cut_a, new_dur, new_rel_start, keep = await loop.run_in_executor(
+        None,
+        cut_dead_air_sync,
+        input_video,
+        input_audio,
+        out_v,
+        out_a,
+        total_slice_duration,
+        min_silence_duration,
+        clip_offset_sec,
+        clip_duration_sec,
+    )
+
+    if cut_v != input_video and segments:
+        synced_segments = remap_segments_to_keep_intervals(
+            segments=segments,
+            keep_intervals=keep,
+            clip_offset_sec=clip_offset_sec,
+        )
+    else:
+        synced_segments = segments
+
+    return cut_v, cut_a, new_dur, new_rel_start, synced_segments

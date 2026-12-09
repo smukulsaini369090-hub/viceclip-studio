@@ -63,10 +63,11 @@ def extract_cover_thumbnail_sync(
     settings = get_settings()
     out_file = Path(output_png_path).resolve()
     out_file.parent.mkdir(parents=True, exist_ok=True)
+    safe_ts = max(0.1, float(timestamp_sec))
 
     cmd = [
         settings.ffmpeg_path, "-y", "-loglevel", "error",
-        "-ss", f"{timestamp_sec:.3f}",
+        "-ss", f"{safe_ts:.3f}",
         "-i", str(Path(video_path).resolve()),
         "-frames:v", "1",
         "-q:v", "2",
@@ -80,6 +81,113 @@ def extract_cover_thumbnail_sync(
         _run_cmd(cmd, timeout=30)
 
     return str(out_file)
+
+
+def _build_encoder_args(encoder_name: str, target_fps: int) -> list[str]:
+    """Return consistent FFmpeg video encoder CLI flags."""
+    settings = get_settings()
+    if encoder_name == "h264_nvenc":
+        return [
+            "-c:v", "h264_nvenc",
+            "-preset", settings.nvenc_preset,
+            "-rc", "vbr",
+            "-cq", str(settings.nvenc_cq),
+            "-b:v", settings.nvenc_bitrate,
+            "-pix_fmt", "yuv420p",
+            "-r", str(target_fps),
+        ]
+    return [
+        "-c:v", "libx264",
+        "-preset", "fast",
+        "-crf", "20",
+        "-pix_fmt", "yuv420p",
+        "-r", str(target_fps),
+    ]
+
+
+def render_dual_hook_single_pass_sync(
+    input_video_path: str,
+    input_audio_path: str,
+    ass_a_path: str,
+    ass_b_path: str,
+    output_a_mp4_path: str,
+    output_b_mp4_path: str,
+    framing_filter_str: str,
+    relative_start_sec: float,
+    clip_duration_sec: float,
+    encoder_name: str = "h264_nvenc",
+    target_fps: int = 60,
+) -> tuple[str, str, str]:
+    """
+    Encodes BOTH Dual-Hook Variant A and Variant B in a single FFmpeg pass,
+    decoding and framing the 1080p stream once before branching ASS banners.
+    Falls back automatically to sequential render_short_sync if concurrent
+    NVENC sessions fail on driver limits.
+    """
+    settings = get_settings()
+    ffmpeg_bin = settings.ffmpeg_path
+
+    out_a = Path(output_a_mp4_path).resolve()
+    out_b = Path(output_b_mp4_path).resolve()
+    out_a.parent.mkdir(parents=True, exist_ok=True)
+    out_b.parent.mkdir(parents=True, exist_ok=True)
+
+    safe_ass_a = settings.ffmpeg_ass_path(ass_a_path)
+    safe_ass_b = settings.ffmpeg_ass_path(ass_b_path)
+
+    filter_complex = (
+        f"{framing_filter_str};"
+        f"[framed_v]trim=start={relative_start_sec:.3f}:duration={clip_duration_sec:.3f},"
+        f"setpts=PTS-STARTPTS,split=2[v_a_in][v_b_in];"
+        f"[v_a_in]ass={safe_ass_a}[vout_a];"
+        f"[v_b_in]ass={safe_ass_b}[vout_b];"
+        f"[1:a]atrim=start={relative_start_sec:.3f}:duration={clip_duration_sec:.3f},"
+        f"asetpts=PTS-STARTPTS,asplit=2[aout_a][aout_b]"
+    )
+
+    enc_args_a = _build_encoder_args(encoder_name, target_fps)
+    enc_args_b = _build_encoder_args(encoder_name, target_fps)
+
+    cmd = [
+        ffmpeg_bin, "-y", "-loglevel", "error", "-threads", "0",
+        "-i", str(Path(input_video_path).resolve()),
+        "-i", str(Path(input_audio_path).resolve()),
+        "-filter_complex", filter_complex,
+        "-map", "[vout_a]", "-map", "[aout_a]",
+        *enc_args_a,
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        str(out_a),
+        "-map", "[vout_b]", "-map", "[aout_b]",
+        *enc_args_b,
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        str(out_b),
+    ]
+
+    logger.info("Executing single-pass Dual-Hook encode (%s) -> %s + %s", encoder_name, out_a.name, out_b.name)
+    res = _run_cmd(cmd, timeout=420)
+    if res.returncode == 0 and out_a.is_file() and out_b.is_file():
+        logger.info(
+            "Single-pass Dual-Hook complete: %s (%.1f MB) + %s (%.1f MB)",
+            out_a.name, out_a.stat().st_size / (1024 * 1024),
+            out_b.name, out_b.stat().st_size / (1024 * 1024),
+        )
+        return str(out_a), str(out_b), encoder_name
+
+    logger.warning(
+        "Single-pass Dual-Hook encode fell back (%d): %s — using sequential export",
+        res.returncode, res.stderr,
+    )
+    path_a, actual_enc = render_short_sync(
+        input_video_path, input_audio_path, ass_a_path, output_a_mp4_path,
+        framing_filter_str, relative_start_sec, clip_duration_sec,
+        encoder_name, target_fps,
+    )
+    path_b, _ = render_short_sync(
+        input_video_path, input_audio_path, ass_b_path, output_b_mp4_path,
+        framing_filter_str, relative_start_sec, clip_duration_sec,
+        actual_enc, target_fps,
+    )
+    return path_a, path_b, actual_enc
 
 
 def render_short_sync(
@@ -120,29 +228,12 @@ def render_short_sync(
     # Audio filter chain: trim audio to exact clip bounds
     audio_filter = f"atrim=start={relative_start_sec:.3f}:duration={clip_duration_sec:.3f},asetpts=PTS-STARTPTS"
 
-    # Configure video encoder flags
+    # Configure video encoder flags using shared builder
     actual_encoder = encoder_name
-    if encoder_name == "h264_nvenc":
-        encoder_args = [
-            "-c:v", "h264_nvenc",
-            "-preset", settings.nvenc_preset,
-            "-rc", "vbr",
-            "-cq", str(settings.nvenc_cq),
-            "-b:v", settings.nvenc_bitrate,
-            "-pix_fmt", "yuv420p",
-            "-r", str(target_fps),
-        ]
-    else:
-        encoder_args = [
-            "-c:v", "libx264",
-            "-preset", "medium",
-            "-crf", "19",
-            "-pix_fmt", "yuv420p",
-            "-r", str(target_fps),
-        ]
+    encoder_args = _build_encoder_args(encoder_name, target_fps)
 
     cmd = [
-        ffmpeg_bin, "-y", "-loglevel", "error",
+        ffmpeg_bin, "-y", "-loglevel", "error", "-threads", "0",
         "-i", str(Path(input_video_path).resolve()),
         "-i", str(Path(input_audio_path).resolve()),
         "-filter_complex", filter_complex,
@@ -239,44 +330,45 @@ async def export_clip_with_dual_hook(
     async with mgr.acquire_gpu(GPUStage.NVENC_RENDER):
         loop = asyncio.get_running_loop()
 
-        # Render Variant A
-        _, final_encoder = await loop.run_in_executor(
-            None,
-            render_short_sync,
-            input_video_path,
-            input_audio_path,
-            ass_a,
-            variant_a_mp4,
-            framing_filter_str,
-            relative_start_sec,
-            clip_duration_sec,
-            encoder_choice,
-            settings.target_fps,
-        )
-
-        # Render Variant B if enabled
         if variant_b_mp4 and ass_b:
-            await loop.run_in_executor(
+            _, _, final_encoder = await loop.run_in_executor(
                 None,
-                render_short_sync,
+                render_dual_hook_single_pass_sync,
                 input_video_path,
                 input_audio_path,
+                ass_a,
                 ass_b,
+                variant_a_mp4,
                 variant_b_mp4,
                 framing_filter_str,
                 relative_start_sec,
                 clip_duration_sec,
-                final_encoder,
+                encoder_choice,
+                settings.target_fps,
+            )
+        else:
+            _, final_encoder = await loop.run_in_executor(
+                None,
+                render_short_sync,
+                input_video_path,
+                input_audio_path,
+                ass_a,
+                variant_a_mp4,
+                framing_filter_str,
+                relative_start_sec,
+                clip_duration_sec,
+                encoder_choice,
                 settings.target_fps,
             )
 
-        # Extract Cover PNG from Variant A
+        # Extract Cover PNG from Variant A with safe timestamp bounds
+        safe_cover_ts = max(0.1, min(best_cover_sec, max(0.2, clip_duration_sec - 0.3)))
         await loop.run_in_executor(
             None,
             extract_cover_thumbnail_sync,
             variant_a_mp4,
             cover_png,
-            min(best_cover_sec, clip_duration_sec - 0.5),
+            safe_cover_ts,
         )
 
         flush_gpu_memory()

@@ -147,6 +147,29 @@ def _get_genai_client() -> object:
     return client
 
 
+def _extract_response_text(response: object) -> str:
+    """Safely extract text from a google-genai response without assuming non-None."""
+    raw_text = getattr(response, "text", None)
+    if isinstance(raw_text, str) and raw_text:
+        return raw_text
+
+    candidates = getattr(response, "candidates", None)
+    if not candidates:
+        return ""
+
+    content = getattr(candidates[0], "content", None)
+    parts = getattr(content, "parts", None)
+    if not parts:
+        return ""
+
+    chunks: list[str] = []
+    for part in parts:
+        part_text = getattr(part, "text", None)
+        if isinstance(part_text, str):
+            chunks.append(part_text)
+    return "".join(chunks)
+
+
 async def test_gemini_connection() -> GeminiTestResult:
     """
     Test the Gemini API key and list available models.
@@ -188,16 +211,7 @@ async def test_gemini_connection() -> GeminiTestResult:
                     model=test_model,
                     contents="Respond with exactly: VICECLIP_OK",
                 )
-                preview = ""
-                if hasattr(response, "text"):
-                    preview = response.text[:200]
-                elif hasattr(response, "candidates") and response.candidates:
-                    candidate = response.candidates[0]
-                    if hasattr(candidate, "content") and hasattr(candidate.content, "parts"):
-                        for part in candidate.content.parts:
-                            if hasattr(part, "text"):
-                                preview += part.text
-                        preview = preview[:200]
+                preview = _extract_response_text(response)[:200]
 
                 return GeminiTestResult(
                     success=True,
@@ -264,39 +278,80 @@ async def run_viral_brain_api(
 
     loop = asyncio.get_running_loop()
 
-    def _call_sync() -> str:
+    def _call_sync() -> ViralBrainResponse:
         from google import genai
+        from google.genai import errors as genai_errors
+        from google.genai import types
 
-        client = genai.Client(api_key=settings.gemini_api_key)
-
-        response = client.models.generate_content(
-            model=model,
-            contents=prompt,
-            config={
-                "temperature": 0.7,
-                "max_output_tokens": 8192,
-            },
+        client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=types.HttpOptions(timeout=25_000),
         )
 
-        raw_text = ""
-        if hasattr(response, "text"):
-            raw_text = response.text
-        elif hasattr(response, "candidates") and response.candidates:
-            candidate = response.candidates[0]
-            if hasattr(candidate, "content") and hasattr(candidate.content, "parts"):
-                for part in candidate.content.parts:
-                    if hasattr(part, "text"):
-                        raw_text += part.text
+        # Prioritized model cascade for 429/503 resilience
+        models_to_try: list[str] = []
+        for candidate in (
+            model,
+            settings.gemini_fast_model,
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+        ):
+            if candidate and candidate not in models_to_try:
+                models_to_try.append(candidate)
 
-        if not raw_text.strip():
-            raise RuntimeError("Gemini returned an empty response")
+        last_exc: Optional[Exception] = None
 
-        return raw_text
+        for target_model in models_to_try:
+            for use_structured_schema in (True, False):
+                try:
+                    cfg_kwargs: dict = {
+                        "temperature": 0.6,
+                        "max_output_tokens": 8192,
+                        "response_mime_type": "application/json",
+                    }
+                    if use_structured_schema:
+                        cfg_kwargs["response_schema"] = ViralBrainResponse
 
-    raw_response = await loop.run_in_executor(None, _call_sync)
+                    response = client.models.generate_content(
+                        model=target_model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(**cfg_kwargs),
+                    )
 
-    logger.info("Gemini API response received (%d chars)", len(raw_response))
-    result = parse_viral_brain_response(raw_response)
+                    parsed_obj = getattr(response, "parsed", None)
+                    if isinstance(parsed_obj, ViralBrainResponse) and parsed_obj.clips:
+                        return parsed_obj
+
+                    raw_text = _extract_response_text(response)
+                    if not raw_text.strip():
+                        raise RuntimeError("Gemini returned an empty response")
+                    return parse_viral_brain_response(raw_text)
+
+                except genai_errors.ServerError as exc:
+                    # 503/5xx capacity spike: move immediately to next backup model
+                    last_exc = exc
+                    logger.warning("Gemini %s returned ServerError (%s) — failing over", target_model, exc)
+                    break
+                except genai_errors.ClientError as exc:
+                    last_exc = exc
+                    status_code = getattr(exc, "code", None)
+                    if status_code == 429 or status_code == 404:
+                        logger.warning("Gemini %s unavailable (%s) — failing over", target_model, status_code)
+                        break
+                    # 400 schema rejection: retry once without response_schema on same model
+                    if use_structured_schema:
+                        logger.info("Gemini %s rejected structured schema — retrying plain JSON mode", target_model)
+                        continue
+                    break
+                except (TimeoutError, json.JSONDecodeError, ValueError, RuntimeError) as exc:
+                    last_exc = exc
+                    if use_structured_schema:
+                        continue
+                    break
+
+        raise last_exc or RuntimeError("Gemini Viral Brain failed across all cascade models")
+
+    result = await loop.run_in_executor(None, _call_sync)
     logger.info("Viral Brain returned %d clip candidates", len(result.clips))
 
     return result
@@ -344,17 +399,7 @@ async def run_commentary_api(
             },
         )
 
-        text = ""
-        if hasattr(response, "text"):
-            text = response.text
-        elif hasattr(response, "candidates") and response.candidates:
-            candidate = response.candidates[0]
-            if hasattr(candidate, "content") and hasattr(candidate.content, "parts"):
-                for part in candidate.content.parts:
-                    if hasattr(part, "text"):
-                        text += part.text
-
-        return text.strip()
+        return _extract_response_text(response).strip()
 
     script = await loop.run_in_executor(None, _call_sync)
     logger.info("Commentary script generated (%d chars)", len(script))

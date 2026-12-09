@@ -132,17 +132,30 @@ def _run_whisper_sync(
             compute_type=actual_compute,
         )
 
-        # ── Transcribe with word-level timestamps ────────────────────────────
-        raw_segments, info = model.transcribe(
-            audio_path,
-            word_timestamps=True,
-            language=language,
-            vad_filter=False,
-            vad_parameters=dict(
-                min_silence_duration_ms=300,
-                speech_pad_ms=200,
-            ),
-        )
+        # ── Transcribe with Silero VAD + word-level timestamps ───────────────
+        try:
+            raw_segments, info = model.transcribe(
+                audio_path,
+                word_timestamps=True,
+                language=language,
+                beam_size=2,
+                vad_filter=True,
+                vad_parameters=dict(
+                    min_silence_duration_ms=300,
+                    speech_pad_ms=200,
+                ),
+            )
+            segments_list = list(raw_segments)
+        except Exception as vad_exc:
+            logger.warning("Silero VAD pass failed (%s) — retrying without VAD", vad_exc)
+            raw_segments, info = model.transcribe(
+                audio_path,
+                word_timestamps=True,
+                language=language,
+                beam_size=2,
+                vad_filter=False,
+            )
+            segments_list = list(raw_segments)
 
         logger.info(
             "Whisper detected language: %s (probability=%.2f)",
@@ -153,7 +166,7 @@ def _run_whisper_sync(
         # ── Flatten to word-level segments ───────────────────────────────────
         segments_out: list[TranscriptSegment] = []
 
-        for segment in raw_segments:
+        for segment in segments_list:
             if segment.words:
                 for word in segment.words:
                     segments_out.append(

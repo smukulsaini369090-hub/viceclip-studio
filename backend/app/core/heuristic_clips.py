@@ -35,22 +35,30 @@ def generate_heuristic_clips(
     target_count: int = 5,
 ) -> list[ClipCandidate]:
     """Generates 4-6 candidate clips based on signal convergence and sentence boundaries."""
-    # Collect candidate center timestamps from top audio & visual spikes
-    candidates_scores: list[tuple[float, float, str]] = [] # (timestamp, score, description)
-
+    # Boost candidate scores when multiple independent signals converge within ±5.0s
+    raw_entries: list[tuple[float, float, str, str]] = []
     for a in audio_spikes:
-        # Normalize dB (-30 to 0 -> 50 to 95)
-        score = min(98.0, max(60.0, 100.0 + a.db_level * 1.5))
-        candidates_scores.append((a.timestamp_sec, score, f"High Excitement {a.spike_type.title()}"))
+        base = min(96.0, max(60.0, 100.0 + a.db_level * 1.5))
+        raw_entries.append((a.timestamp_sec, base, f"High Excitement {a.spike_type.title()}", "audio"))
 
     for v in visual_spikes:
-        score = min(95.0, max(55.0, v.velocity_score * 10.0))
-        candidates_scores.append((v.timestamp_sec, score, "Fast Action Sequence"))
+        base = min(94.0, max(55.0, v.velocity_score * 10.0))
+        raw_entries.append((v.timestamp_sec, base, "Fast Action Sequence", "visual"))
 
     for h in heatmap:
-        score = min(99.0, max(65.0, h.intensity * 100.0))
+        base = min(98.0, max(65.0, h.intensity * 100.0))
         mid = (h.start_sec + h.end_sec) / 2.0
-        candidates_scores.append((mid, score, "Most Replayed Spike"))
+        raw_entries.append((mid, base, "Most Replayed Spike", "heatmap"))
+
+    candidates_scores: list[tuple[float, float, str]] = []
+    for ts, base_score, desc, kind in raw_entries:
+        matched_modalities = {kind}
+        for other_ts, _, _, other_kind in raw_entries:
+            if other_kind != kind and abs(other_ts - ts) <= 5.0:
+                matched_modalities.add(other_kind)
+        convergence_bonus = (len(matched_modalities) - 1) * 6.0
+        boosted = min(99.0, base_score + convergence_bonus)
+        candidates_scores.append((ts, boosted, desc))
 
     # Sort candidates by score descending
     candidates_scores.sort(key=lambda x: x[1], reverse=True)

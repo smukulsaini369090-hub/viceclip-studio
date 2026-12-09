@@ -14,6 +14,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -21,6 +23,7 @@ from app.config import get_settings
 from app.db.models import HeatmapPoint, TimestampedComment
 
 logger = logging.getLogger("viceclip.extractor")
+_WIN_CREATE_NO_WINDOW: int = 0x08000000 if sys.platform == "win32" else 0
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # VIDEO-ID NORMALISATION
@@ -291,7 +294,47 @@ async def extract_video(
                 actual_video = str(f)
                 break
 
-    # ── Phase 2: Extract separate audio if not already present ───────────────
+    # ── Phase 2: Fast local FFmpeg audio extract (avoids 2nd network download) ─
+
+    def _extract_local_audio() -> bool:
+        cmd_copy = [
+            settings.ffmpeg_path, "-y", "-loglevel", "error",
+            "-i", str(Path(actual_video).resolve()),
+            "-vn", "-c:a", "copy",
+            audio_path,
+        ]
+        res = subprocess.run(
+            cmd_copy,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            creationflags=_WIN_CREATE_NO_WINDOW,
+        )
+        if res.returncode == 0 and os.path.isfile(audio_path) and os.path.getsize(audio_path) > 0:
+            return True
+
+        cmd_aac = [
+            settings.ffmpeg_path, "-y", "-loglevel", "error",
+            "-i", str(Path(actual_video).resolve()),
+            "-vn", "-c:a", "aac", "-b:a", "192k",
+            audio_path,
+        ]
+        res_fb = subprocess.run(
+            cmd_aac,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            creationflags=_WIN_CREATE_NO_WINDOW,
+        )
+        return res_fb.returncode == 0 and os.path.isfile(audio_path) and os.path.getsize(audio_path) > 0
+
+    if not os.path.isfile(audio_path) and os.path.isfile(actual_video):
+        try:
+            extracted_ok = await loop.run_in_executor(None, _extract_local_audio)
+            if extracted_ok:
+                logger.info("Extracted audio locally via FFmpeg stream-copy: %s", audio_path)
+        except Exception as exc:
+            logger.warning("Local audio extraction failed (%s) — trying yt-dlp fallback", exc)
 
     if not os.path.isfile(audio_path):
         audio_opts: dict = {
@@ -332,17 +375,17 @@ async def extract_video(
         actual_audio = actual_video
         logger.info("Using video file as audio source: %s", actual_audio)
 
-    # ── Phase 3: Extract heatmap & comments ──────────────────────────────────
-
-    heatmap = _extract_heatmap(info)
-    comments = _extract_comments(info, max_comments=max_comments)
-
-    # ── Build result ─────────────────────────────────────────────────────────
+    # ── Phase 3: Extract heatmap & bounded comments ──────────────────────────
 
     title = info.get("title", info.get("fulltitle", ""))
     channel = info.get("uploader", info.get("channel", ""))
     duration = float(info.get("duration", 0) or 0)
     thumb = info.get("thumbnail", "")
+
+    heatmap = _extract_heatmap(info)
+    comments = _extract_comments(info, max_comments=max_comments)
+    if duration > 0:
+        comments = [c for c in comments if 0.0 <= c.timestamp_sec <= duration]
 
     result = ExtractionResult(
         video_id=video_id,

@@ -20,6 +20,7 @@ from typing import Optional
 import cv2
 import librosa
 import numpy as np
+from scipy.ndimage import median_filter
 
 from app.db.models import AudioSpike, VisualSpike
 
@@ -81,17 +82,12 @@ def _analyse_audio_sync(
     rms = librosa.feature.rms(y=y, hop_length=hop_length)[0]
     rms_db = librosa.amplitude_to_db(rms, ref=np.max)
 
-    # Rolling median baseline
+    # Vectorized C rolling median baseline (~100x faster than Python loop)
     win = max(5, int(3.0 * actual_sr / hop_length))
     if win % 2 == 0:
         win += 1
 
-    baseline = np.zeros_like(rms_db)
-    half = win // 2
-    for i in range(len(rms_db)):
-        lo = max(0, i - half)
-        hi = min(len(rms_db), i + half + 1)
-        baseline[i] = float(np.median(rms_db[lo:hi]))
+    baseline = median_filter(rms_db, size=win, mode="nearest")
 
     # Excitement threshold: baseline + 6 dB
     spike_indices = np.where(rms_db > baseline + 6.0)[0]
@@ -156,6 +152,7 @@ def _analyse_visual_sync(
     diffs: list[tuple[float, float]] = []
 
     # Method A: Fast FFmpeg Rawvideo Pipe (1-2 seconds for whole video)
+    proc: Optional[subprocess.Popen[bytes]] = None
     try:
         cmd = [
             ff, "-y", "-loglevel", "error",
@@ -187,6 +184,12 @@ def _analyse_visual_sync(
             prev_frame = arr
 
     except Exception as exc:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=3)
+            except Exception:
+                pass
         logger.warning("FFmpeg fast visual sampling failed: %s. Using OpenCV fallback.", exc)
         diffs.clear()
 

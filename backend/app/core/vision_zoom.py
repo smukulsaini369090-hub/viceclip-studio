@@ -126,7 +126,8 @@ async def detect_easter_egg_coordinates(
                 contents=[prompt, img],
             )
 
-            text = response.text if hasattr(response, "text") else ""
+            raw_text = getattr(response, "text", None)
+            text = raw_text if isinstance(raw_text, str) else ""
             match = re.search(r"\{.*?\}", text, re.DOTALL)
             if match:
                 data = json.loads(match.group(0))

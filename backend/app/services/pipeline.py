@@ -17,6 +17,7 @@ Coordinates Pass 1 through Pass 4 operations with real-time SSE telemetry:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -25,7 +26,7 @@ from typing import Callable, Coroutine, Optional
 from app.config import get_settings
 from app.core.audio_shield import mix_soundtrack_and_sfx, process_copyright_shield
 from app.core.commentary_engine import generate_transformative_commentary
-from app.core.dead_air import process_dead_air
+from app.core.dead_air import process_dead_air_synced
 from app.core.framing_engine import analyze_framing
 from app.core.gemini_brain import get_manual_prompt, run_viral_brain_api
 from app.core.nvenc_renderer import export_clip_with_dual_hook
@@ -193,13 +194,12 @@ async def run_analysis_pipeline(
     await _emit(telemetry_cb, "extracting", "Downloading Media", 15.0, f"Extracting video streams & comments via yt-dlp...")
     extraction = await extract_video(url)
 
-    # 2. CUDA Whisper Transcription
-    await _emit(telemetry_cb, "whisper_gpu", "Whisper CUDA Transcription", 35.0, "Running word-level transcription on GPU...")
-    transcript = await transcribe_audio(extraction.audio_path)
-
-    # 3. Excitement Spikes (Librosa + OpenCV)
-    await _emit(telemetry_cb, "signals", "Analyzing Action Signals", 55.0, "Detecting audio dB peaks and visual velocity spikes...")
-    audio_spikes, visual_spikes = await analyse_signals(extraction.video_path, extraction.audio_path)
+    # 2 & 3. Run CUDA Whisper transcription + CPU audio/visual spike analysis concurrently
+    await _emit(telemetry_cb, "whisper_gpu", "Whisper CUDA & Signal Fusion", 40.0, "Transcribing on GPU while detecting audio/visual spikes on CPU...")
+    transcript, (audio_spikes, visual_spikes) = await asyncio.gather(
+        transcribe_audio(extraction.audio_path),
+        analyse_signals(extraction.video_path, extraction.audio_path),
+    )
 
     # Save initial intelligence to SQLite Smart Cache
     cache_entry = extraction.to_cache_dict()
@@ -412,19 +412,25 @@ async def run_render_pipeline(
         if commentary.segments:
             rel_segments = commentary.segments
 
-    # 4. Stage E: Dead-Air Silence Removal
+    # 4. Stage E: Synced Dead-Air Silence Removal (remaps word timestamps cleanly)
     if opts.enable_dead_air_cut:
-        await _emit(telemetry_cb, "dead_air", "Auto Dead-Air Trimmer", 60.0, "Removing pauses >0.4s and applying smooth crossfades...")
-        cut_v, cut_a, new_dur = await process_dead_air(
+        await _emit(telemetry_cb, "dead_air", "Auto Dead-Air Trimmer", 60.0, "Removing pauses >0.4s and resyncing word captions...")
+        cut_v, cut_a, new_dur, new_rel_start, synced_segments = await process_dead_air_synced(
             input_video=current_video,
             input_audio=current_audio,
             output_dir=str(clip_out_dir),
             clip_id=clip_id,
-            total_duration=slice_data.total_slice_duration_sec,
+            total_slice_duration=slice_data.total_slice_duration_sec,
+            clip_offset_sec=current_rel_start,
+            clip_duration_sec=current_duration,
+            segments=rel_segments,
             min_silence_duration=0.40,
         )
         current_video = cut_v
         current_audio = cut_a
+        current_duration = new_dur
+        current_rel_start = new_rel_start
+        rel_segments = synced_segments
 
     # 5. Stage B: Smart Gaming Framing (MediaPipe)
     await _emit(telemetry_cb, "mediapipe_gpu", "Smart Gaming Framing", 75.0, "Computing Facecam/Gameplay 9:16 layout split...")
