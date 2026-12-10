@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -49,15 +48,120 @@ class CommentaryResult:
     segments: list[TranscriptSegment]
 
 
-def _run_cmd(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
-    """Run subprocess silently on Windows."""
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        creationflags=_WIN_CREATE_NO_WINDOW,
-    )
+def _run_cmd(cmd: list[str], timeout: int = 60, input_data: str | None = None) -> subprocess.CompletedProcess:
+    """Run subprocess silently on Windows with process-tree cleanup."""
+    from app.core.proc_utils import run_subprocess_safe
+
+    return run_subprocess_safe(cmd, timeout=timeout, input_data=input_data)
+
+
+KOKORO_VOICE_MAP: dict[str, str] = {
+    "en-US-GuyNeural": "am_michael",
+    "en-US-AndrewNeural": "am_adam",
+    "en-US-BrianNeural": "am_echo",
+    "en-US-AriaNeural": "af_heart",
+    "en-US-JennyNeural": "af_bella",
+    "en-GB-RyanNeural": "bm_george",
+    "en-GB-SoniaNeural": "bf_emma",
+}
+
+
+def resolve_kokoro_voice(voice: str) -> str:
+    """Map an edge-tts or Kokoro voice identifier to a Kokoro-82M voice name."""
+    if voice in KOKORO_VOICE_MAP:
+        return KOKORO_VOICE_MAP[voice]
+    lower = (voice or "").strip()
+    if lower.startswith(("af_", "am_", "bf_", "bm_", "ef_", "em_", "jf_", "jm_", "zf_", "zm_")):
+        return lower
+    return "am_michael"
+
+
+def synthesize_kokoro_sync(
+    text: str,
+    output_audio_path: str,
+    voice: str = "en-US-GuyNeural",
+    speed: float = 1.1,
+) -> Optional[str]:
+    """
+    Synthesize commentary locally on CPU via Kokoro-ONNX (<0.5 GB RAM, ₹0)
+    when local model weights (`kokoro-v1.0.onnx` + `voices-v1.0.bin`) exist.
+    Returns `output_audio_path` on success, or `None` so caller falls back to edge-tts.
+    """
+    import gc
+    import tempfile
+    from pathlib import Path
+
+    from app.config import get_settings
+
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return None
+
+    settings = get_settings()
+    model_path = settings.kokoro_model_path
+    voices_path = settings.kokoro_voices_path
+    if not (model_path.is_file() and voices_path.is_file()):
+        logger.debug(
+            "Kokoro weights missing (%s, %s); falling back to edge-tts",
+            model_path,
+            voices_path,
+        )
+        return None
+
+    kokoro = None
+    tmp_wav: Optional[Path] = None
+    try:
+        import soundfile as sf
+        from kokoro_onnx import Kokoro
+
+        kokoro = Kokoro(str(model_path), str(voices_path))
+        kokoro_voice = resolve_kokoro_voice(voice)
+        samples, sample_rate = kokoro.create(
+            clean_text,
+            voice=kokoro_voice,
+            speed=max(0.5, min(2.0, float(speed))),
+            lang="en-us",
+        )
+        out_path = Path(output_audio_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if out_path.suffix.lower() == ".wav":
+            sf.write(str(out_path), samples, sample_rate)
+        else:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                tmp_wav = Path(tf.name)
+            sf.write(str(tmp_wav), samples, sample_rate)
+            res = _run_cmd(
+                [
+                    settings.ffmpeg_path,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(tmp_wav),
+                    "-c:a",
+                    "libmp3lame" if out_path.suffix.lower() == ".mp3" else "aac",
+                    "-q:a",
+                    "3",
+                    str(out_path),
+                ],
+                timeout=60,
+            )
+            if res.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+                logger.warning("FFmpeg conversion of Kokoro WAV failed: %s", res.stderr[:200])
+                return None
+        return str(out_path)
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        logger.warning("Kokoro-ONNX synthesis failed (%s); falling back to edge-tts", exc)
+        return None
+    finally:
+        if kokoro is not None:
+            del kokoro
+        gc.collect()
+        if tmp_wav is not None and tmp_wav.exists():
+            try:
+                tmp_wav.unlink()
+            except OSError:
+                pass
 
 
 def synthesize_speech_isolated_sync(
@@ -66,34 +170,61 @@ def synthesize_speech_isolated_sync(
     voice: str = "en-US-GuyNeural",
     rate: str = "+10%",
     pitch: str = "+0Hz",
+    use_kokoro: bool = True,
 ) -> str:
     """
-    Synthesizes speech using `edge-tts` inside an isolated Python subprocess.
-    This guarantees 100% safety against Windows Proactor loop closure crashes.
+    Synthesize commentary speech cleanly:
+      1. Prefer offline local Kokoro-ONNX (<0.5 GB RAM, ₹0) when weights exist.
+      2. Fall back to `edge-tts` in an isolated Python subprocess with stdin JSON
+         payload (no raw string interpolation into `-c` and zero Proactor loop issues).
     """
     out_file = Path(output_audio_path).resolve()
     out_file.parent.mkdir(parents=True, exist_ok=True)
 
-    # Clean text to prevent CLI injection
-    clean_text = text.replace('"', '\\"').replace("\n", " ").strip()
+    if use_kokoro:
+        kokoro_out = synthesize_kokoro_sync(
+            text=text,
+            output_audio_path=str(out_file),
+            voice=voice,
+        )
+        if kokoro_out and Path(kokoro_out).is_file() and Path(kokoro_out).stat().st_size > 0:
+            logger.info(
+                "Synthesized commentary via Kokoro-ONNX: %s (%.1f KB)",
+                out_file.name,
+                out_file.stat().st_size / 1024,
+            )
+            return kokoro_out
 
-    # Small runner script invoked via python -c
-    script = (
-        "import asyncio, edge_tts, sys\n"
+    clean_text = (text or "").replace("\n", " ").strip()
+    if not clean_text:
+        raise ValueError("Commentary script text is empty")
+
+    payload = json.dumps(
+        {
+            "text": clean_text,
+            "voice": voice,
+            "rate": rate,
+            "pitch": pitch,
+            "out": str(out_file),
+        }
+    )
+    runner = (
+        "import asyncio, edge_tts, json, sys\n"
+        "cfg = json.loads(sys.stdin.read())\n"
         "async def main():\n"
-        f"    tts = edge_tts.Communicate(r'''{clean_text}''', voice='{voice}', rate='{rate}', pitch='{pitch}')\n"
-        f"    await tts.save(r'''{str(out_file)}''')\n"
+        "    tts = edge_tts.Communicate(cfg['text'], voice=cfg['voice'], rate=cfg['rate'], pitch=cfg['pitch'])\n"
+        "    await tts.save(cfg['out'])\n"
         "asyncio.run(main())\n"
     )
 
-    cmd = [sys.executable, "-c", script]
-    res = _run_cmd(cmd, timeout=90)
+    cmd = [sys.executable, "-c", runner]
+    res = _run_cmd(cmd, timeout=90, input_data=payload)
 
     if res.returncode != 0 or not out_file.is_file() or out_file.stat().st_size == 0:
         logger.error("edge-tts subprocess failed (code %d): %s", res.returncode, res.stderr)
         raise RuntimeError(f"edge-tts synthesis failed: {res.stderr}")
 
-    logger.info("Synthesized commentary voiceover: %s (%.1f KB)", out_file.name, out_file.stat().st_size / 1024)
+    logger.info("Synthesized commentary via edge-tts: %s (%.1f KB)", out_file.name, out_file.stat().st_size / 1024)
     return str(out_file)
 
 
@@ -152,6 +283,7 @@ async def generate_transformative_commentary(
     clip_id: str,
     voice: str = "en-US-GuyNeural",
     script_override: Optional[str] = None,
+    use_kokoro: bool = True,
 ) -> CommentaryResult:
     """
     Orchestrates transformative commentary:
@@ -160,7 +292,6 @@ async def generate_transformative_commentary(
       3. Mixes audio ducking original gameplay to -18 dB.
       4. Transcribes the new commentary to produce word-level timestamps.
     """
-    settings = get_settings()
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -189,16 +320,19 @@ async def generate_transformative_commentary(
 
     loop = asyncio.get_running_loop()
 
-    # 2. Isolated speech synthesis
-    await loop.run_in_executor(
-        None,
+    # 2. Isolated speech synthesis (Kokoro-ONNX primary when weights exist, else edge-tts)
+    from functools import partial
+
+    synth_fn = partial(
         synthesize_speech_isolated_sync,
         script_text,
         voice_audio,
         voice,
         "+10%",
         "+0Hz",
+        use_kokoro=use_kokoro,
     )
+    await loop.run_in_executor(None, synth_fn)
 
     # 3. Audio ducking mix
     await loop.run_in_executor(

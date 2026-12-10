@@ -1,9 +1,9 @@
 "use client";
 
-import React from "react";
-import { Cpu, HardDrive, ListVideo, Settings, Sparkles, FolderOpen, Keyboard } from "lucide-react";
-import { SystemStatus } from "@/types";
+import { Cpu, FolderOpen, HardDrive, Keyboard, ListVideo, Settings, Sparkles } from "lucide-react";
+import type React from "react";
 import { openOutputFolder } from "@/lib/api";
+import type { SystemStatus } from "@/types";
 
 interface HeaderProps {
   systemStatus: SystemStatus | null;
@@ -107,6 +107,7 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Action Controls */}
       <div className="flex items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto">
         <button
+          type="button"
           onClick={handleOpenExplorer}
           className="px-2.5 py-1.5 rounded-lg bg-studio-800 hover:bg-studio-700 border border-studio-600 text-studio-300 hover:text-studio-100 transition-all text-xs flex items-center gap-1.5 shadow-studio-card btn-tactile"
           title="Open Output Folder in Windows Explorer"
@@ -117,6 +118,7 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         <button
+          type="button"
           onClick={onOpenCache}
           className="px-2.5 py-1.5 rounded-lg bg-studio-800 hover:bg-studio-700 border border-studio-600 text-studio-300 hover:text-studio-100 transition-all text-xs flex items-center gap-1.5 shadow-studio-card btn-tactile"
           title="SQLite Smart Cache Library"
@@ -127,6 +129,7 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         <button
+          type="button"
           onClick={onOpenBatchQueue}
           className="px-2.5 py-1.5 rounded-lg bg-studio-800 hover:bg-studio-700 border border-studio-600 text-studio-300 hover:text-studio-100 transition-all text-xs flex items-center gap-1.5 shadow-studio-card btn-tactile"
           title="Batch Watchlist Queue"
@@ -137,6 +140,7 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         <button
+          type="button"
           onClick={onOpenRetentionVault}
           className="px-2.5 py-1.5 rounded-lg bg-studio-800 hover:bg-studio-700 border border-studio-600 text-studio-300 hover:text-studio-100 transition-all text-xs flex items-center gap-1.5 shadow-studio-card btn-tactile"
           title="Self-Learning Retention Vault"
@@ -148,6 +152,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         {onOpenShortcuts && (
           <button
+            type="button"
             onClick={onOpenShortcuts}
             className="p-1.5 rounded-lg bg-studio-800 hover:bg-studio-700 border border-studio-600 text-studio-400 hover:text-studio-100 transition-all shadow-studio-card btn-tactile"
             title="Keyboard Shortcuts (?)"
@@ -158,6 +163,7 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         <button
+          type="button"
           onClick={onOpenSettings}
           className="p-1.5 rounded-lg bg-studio-800 hover:bg-studio-700 border border-studio-600 text-studio-400 hover:text-studio-100 transition-all shadow-studio-card btn-tactile"
           title="Settings & Hardware Diagnostics"

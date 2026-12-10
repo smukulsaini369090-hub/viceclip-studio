@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 import subprocess
 import sys
@@ -44,14 +43,10 @@ class ZoomTarget:
 
 
 def _run_cmd(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
-    """Run subprocess silently on Windows."""
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        creationflags=_WIN_CREATE_NO_WINDOW,
-    )
+    """Run subprocess silently on Windows with process-tree cleanup."""
+    from app.core.proc_utils import run_subprocess_safe
+
+    return run_subprocess_safe(cmd, timeout=timeout)
 
 
 def extract_keyframe_sync(

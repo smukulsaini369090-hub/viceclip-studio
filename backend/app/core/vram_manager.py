@@ -41,10 +41,12 @@ class GPUStage(str, Enum):
     """Named GPU pipeline stages (only one may hold the lock at a time)."""
     IDLE = "idle"
     WHISPER = "whisper_transcription"
+    WHISPERX = "whisperx_alignment"
     DEMUCS = "demucs_music_separation"
     MEDIAPIPE = "mediapipe_face_detection"
     GEMINI_VISION = "gemini_vision_zoom"
     EDGE_TTS = "edge_tts_synthesis"
+    KOKORO_TTS = "kokoro_tts_synthesis"
     NVENC_RENDER = "nvenc_gpu_render"
 
 
@@ -53,11 +55,88 @@ class GPUStage(str, Enum):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def flush_gpu_memory() -> None:
-    """Force-flush GPU memory via PyTorch + Python garbage collector."""
-    gc.collect()
+def is_cuda_oom_error(exc: BaseException) -> bool:
+    """Return True if an exception represents a CUDA / NVENC out-of-memory error."""
     try:
         import torch
+
+        oom_cls = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
+        if oom_cls is not None and isinstance(exc, oom_cls):
+            return True
+    except ImportError:
+        pass
+
+    msg = str(exc).lower()
+    oom_markers = (
+        "out of memory",
+        "cuda error: out of memory",
+        "cublas_status_alloc_failed",
+        "cufft_alloc_failed",
+        "nvenc",
+    )
+    return any(marker in msg for marker in oom_markers)
+
+
+def unload_ollama_models(
+    base_url: Optional[str] = None,
+    timeout: float = 0.25,
+) -> list[str]:
+    """
+    Evict any resident local Ollama models from VRAM using ``keep_alive: 0``.
+    Safe no-op when Ollama is not running or unreachable.
+    """
+    import os
+
+    target = (base_url or os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").strip().rstrip("/")
+    if not target.startswith(("http://", "https://")):
+        target = f"http://{target}"
+
+    unloaded: list[str] = []
+    try:
+        import httpx
+    except ImportError:
+        return unloaded
+
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            ps_resp = client.get(f"{target}/api/ps")
+            if ps_resp.status_code != 200:
+                return unloaded
+            models = ps_resp.json().get("models") or []
+            for entry in models:
+                model_name = entry.get("model") or entry.get("name")
+                if not model_name:
+                    continue
+                try:
+                    gen_resp = client.post(
+                        f"{target}/api/generate",
+                        json={
+                            "model": model_name,
+                            "prompt": "",
+                            "stream": False,
+                            "keep_alive": 0,
+                        },
+                    )
+                    if gen_resp.status_code == 200:
+                        unloaded.append(str(model_name))
+                except httpx.HTTPError:
+                    continue
+    except (httpx.HTTPError, OSError, RuntimeError, ValueError):
+        return unloaded
+
+    if unloaded:
+        logger.info("Unloaded Ollama models from VRAM (keep_alive=0): %s", unloaded)
+    return unloaded
+
+
+def flush_gpu_memory(*, unload_ollama: bool = True) -> None:
+    """Force-flush GPU memory via PyTorch, Python GC, and optional Ollama unload."""
+    gc.collect()
+    if unload_ollama:
+        unload_ollama_models()
+    try:
+        import torch
+
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
             torch.cuda.synchronize()

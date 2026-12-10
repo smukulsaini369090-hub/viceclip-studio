@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { X, HardDrive, Trash2, Clock, Play, Loader2 } from "lucide-react";
-import { CachedVideo } from "@/types";
+import { Clock, HardDrive, Loader2, Play, Trash2, X } from "lucide-react";
+import type React from "react";
+import { useCallback, useEffect, useState } from "react";
 import { deleteCachedVideo, listCache } from "@/lib/api";
+import type { CachedVideo } from "@/types";
 
 interface SmartCacheSidebarProps {
   isOpen: boolean;
@@ -19,7 +20,7 @@ export const SmartCacheSidebar: React.FC<SmartCacheSidebarProps> = ({
   const [cachedVideos, setCachedVideos] = useState<CachedVideo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
-  const fetchCache = async () => {
+  const fetchCache = useCallback(async () => {
     setIsLoading(true);
     try {
       const res = await listCache();
@@ -29,13 +30,13 @@ export const SmartCacheSidebar: React.FC<SmartCacheSidebarProps> = ({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
       fetchCache();
     }
-  }, [isOpen]);
+  }, [isOpen, fetchCache]);
 
   if (!isOpen) return null;
 
@@ -58,15 +59,17 @@ export const SmartCacheSidebar: React.FC<SmartCacheSidebarProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex justify-start"
-      onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Smart cache library"
     >
-      <div
-        className="w-full max-w-sm bg-studio-900 border-r border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto h-full"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <button
+        type="button"
+        aria-label="Close smart cache library overlay"
+        onClick={onClose}
+        className="fixed inset-0 bg-transparent cursor-default"
+      />
+      <div className="relative z-10 w-full max-w-sm bg-studio-900 border-r border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto h-full">
         {/* Header */}
         <div className="flex items-center justify-between pb-4 border-b border-studio-800">
           <div>
@@ -77,6 +80,7 @@ export const SmartCacheSidebar: React.FC<SmartCacheSidebarProps> = ({
             <p className="text-xs text-studio-400 mt-0.5">Instant zero-wait reload history</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close smart cache library"
             className="p-1.5 rounded bg-studio-800 hover:bg-studio-700 text-studio-400 hover:text-white transition-colors"
@@ -103,17 +107,23 @@ export const SmartCacheSidebar: React.FC<SmartCacheSidebarProps> = ({
         {cachedVideos.map((v) => (
           <div
             key={v.video_id}
-            onClick={() => {
-              onSelectVideo(v.video_id);
-              onClose();
-            }}
-            className="p-3 bg-studio-950 hover:bg-studio-850 border border-studio-800 hover:border-studio-700 rounded cursor-pointer transition-colors flex flex-col gap-2 group"
+            className="p-3 bg-studio-950 hover:bg-studio-850 border border-studio-800 hover:border-studio-700 rounded transition-colors flex flex-col gap-2 group"
           >
             <div className="flex items-start justify-between gap-2">
-              <h4 className="text-xs font-medium text-studio-200 line-clamp-2 group-hover:text-white transition-colors">
-                {v.title || v.video_id}
-              </h4>
               <button
+                type="button"
+                onClick={() => {
+                  onSelectVideo(v.video_id);
+                  onClose();
+                }}
+                className="flex-1 text-left min-w-0"
+              >
+                <h4 className="text-xs font-medium text-studio-200 line-clamp-2 group-hover:text-white transition-colors">
+                  {v.title || v.video_id}
+                </h4>
+              </button>
+              <button
+                type="button"
                 onClick={(e) => handleDelete(e, v.video_id)}
                 className="p-1 text-studio-500 hover:text-tally-red shrink-0 transition-colors"
                 title="Delete from cache"

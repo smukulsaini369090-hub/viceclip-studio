@@ -21,8 +21,6 @@ import asyncio
 import json
 import logging
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 from typing import Callable, Coroutine, Optional
 
@@ -60,14 +58,12 @@ from app.db.database import (
 )
 from app.db.models import (
     AudioSpike,
-    ClipCandidate,
     CropOverride,
     HeatmapPoint,
     RenderSettings,
     TimestampedComment,
     TranscriptSegment,
     TrimAdjustment,
-    ViralBrainResponse,
     VisualSpike,
 )
 
@@ -86,7 +82,6 @@ def _extract_audio_window_sync(
     cfg = get_settings()
     out_file = Path(output_audio_path).resolve()
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    win_flags = 0x08000000 if sys.platform == "win32" else 0
     cmd = [
         cfg.ffmpeg_path, "-y", "-loglevel", "error",
         "-ss", f"{max(0.0, start_sec):.3f}",
@@ -96,7 +91,9 @@ def _extract_audio_window_sync(
         "-c:a", "aac", "-b:a", "192k",
         str(out_file),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, creationflags=win_flags)
+    from app.core.proc_utils import run_subprocess_safe
+
+    res = run_subprocess_safe(cmd, timeout=60)
     if res.returncode == 0 and out_file.is_file() and out_file.stat().st_size > 0:
         return str(out_file)
     logger.warning("Audio window extraction fallback (%s)", res.stderr)
@@ -136,7 +133,6 @@ async def run_analysis_pipeline(
       - If uncached: downloads, transcribes, analyzes audio/visual signals, and queries Gemini.
       - Returns analysis results, candidate clips, and manual prompt if manual mode is enabled.
     """
-    cfg = get_settings()
     opts = settings or RenderSettings()
     video_id = normalize_video_id(url)
 
@@ -232,13 +228,13 @@ async def run_analysis_pipeline(
         }
 
     # 1. Download Video & Extract Metadata
-    await _emit(telemetry_cb, "extracting", "Downloading Media", 15.0, f"Extracting video streams & comments via yt-dlp...")
+    await _emit(telemetry_cb, "extracting", "Downloading Media", 15.0, "Extracting video streams & comments via yt-dlp...")
     extraction = await extract_video(url)
 
     # 2 & 3. Run CUDA Whisper transcription + CPU audio/visual spike analysis concurrently
     await _emit(telemetry_cb, "whisper_gpu", "Whisper CUDA & Signal Fusion", 40.0, "Transcribing on GPU while detecting audio/visual spikes on CPU...")
     transcript, (audio_spikes, visual_spikes) = await asyncio.gather(
-        transcribe_audio(extraction.audio_path),
+        transcribe_audio(extraction.audio_path, use_whisperx=opts.enable_whisperx),
         analyse_signals(extraction.video_path, extraction.audio_path),
     )
 
@@ -384,25 +380,26 @@ async def run_render_pipeline(
         output_dir=str(clip_out_dir),
         pre_roll_sec=1.5,
         post_roll_sec=1.0,
+        snap_to_scenes=opts.enable_scene_detect,
     )
 
-    current_video = slice_data.video_path
     current_audio = slice_data.audio_path
-    current_rel_start = slice_data.relative_start_sec
     current_duration = slice_data.target_duration_sec
 
-    # Parse word segments for this clip
+    # Parse word segments for this clip using snapped scene boundaries
+    eff_start = slice_data.source_start_sec
+    eff_end = slice_data.source_end_sec
     raw_transcript = json.loads(cached.get("transcript_json", "[]"))
     clip_segments = [
         TranscriptSegment(**s) for s in raw_transcript
-        if s.get("start", 0) >= (start_sec - 0.5) and s.get("end", 0) <= (end_sec + 0.5)
+        if s.get("start", 0) >= (eff_start - 0.5) and s.get("end", 0) <= (eff_end + 0.5)
     ]
     # Re-normalize segment timestamps relative to clip start (t=0 at actual clip start)
     rel_segments = [
         TranscriptSegment(
             text=s.text,
-            start=max(0.0, s.start - start_sec),
-            end=max(0.1, s.end - start_sec),
+            start=max(0.0, s.start - eff_start),
+            end=max(0.1, s.end - eff_start),
             confidence=s.confidence,
         )
         for s in clip_segments
@@ -412,9 +409,9 @@ async def run_render_pipeline(
     raw_audio_spikes = json.loads(cached.get("audio_spikes_json", "[]") or "[]")
     raw_visual_spikes = json.loads(cached.get("visual_spikes_json", "[]") or "[]")
     rel_spikes = sorted(
-        round(float(sp.get("timestamp_sec", 0)) - start_sec, 2)
+        round(float(sp.get("timestamp_sec", 0)) - eff_start, 2)
         for sp in (raw_audio_spikes + raw_visual_spikes)
-        if start_sec + 1.0 <= float(sp.get("timestamp_sec", 0)) <= end_sec - 0.8
+        if eff_start + 1.0 <= float(sp.get("timestamp_sec", 0)) <= eff_end - 0.8
     )
     climax_rel_sec: Optional[float] = None
     best_visual_spike: Optional[float] = None
@@ -422,9 +419,9 @@ async def run_render_pipeline(
     if mid_cand:
         climax_rel_sec = mid_cand[len(mid_cand) // 2]
     vis_in_clip = [
-        round(float(sp.get("timestamp_sec", 0)) - start_sec, 2)
+        round(float(sp.get("timestamp_sec", 0)) - eff_start, 2)
         for sp in raw_visual_spikes
-        if start_sec + 0.5 <= float(sp.get("timestamp_sec", 0)) <= end_sec - 0.5
+        if eff_start + 0.5 <= float(sp.get("timestamp_sec", 0)) <= eff_end - 0.5
     ]
     if vis_in_clip:
         best_visual_spike = vis_in_clip[0]
@@ -517,7 +514,8 @@ async def run_render_pipeline(
 
         # 4. Stage C: Transformative Commentary Voiceover (before unified -14 LUFS mastering)
         if opts.enable_commentary:
-            await _emit(telemetry_cb, "commentary_tts", "Transformative Commentary", 46.0, "Synthesizing AI breakdown commentary via edge-tts...")
+            tts_engine_label = "Kokoro-ONNX / edge-tts" if opts.enable_kokoro_tts else "edge-tts"
+            await _emit(telemetry_cb, "commentary_tts", "Transformative Commentary", 46.0, f"Synthesizing AI breakdown commentary via {tts_engine_label}...")
             full_clip_text = " ".join(s.text for s in rel_segments) or " ".join(s.text for s in clip_segments)
             commentary = await generate_transformative_commentary(
                 clip_title=target_clip.get("title_hook", ""),
@@ -528,6 +526,7 @@ async def run_render_pipeline(
                 output_dir=str(clip_out_dir),
                 clip_id=clip_id,
                 voice=opts.commentary_voice,
+                use_kokoro=opts.enable_kokoro_tts,
             )
             current_audio = commentary.mixed_audio_path
             if commentary.segments:

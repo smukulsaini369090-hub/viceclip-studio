@@ -15,7 +15,7 @@ from typing import AsyncGenerator
 from fastapi import APIRouter
 from sse_starlette.sse import EventSourceResponse
 
-from app.core.vram_manager import get_vram_manager, get_vram_usage_mb
+from app.core.vram_manager import get_vram_manager
 
 logger = logging.getLogger("viceclip.api.telemetry")
 

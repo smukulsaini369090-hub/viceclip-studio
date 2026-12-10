@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { X, ListVideo, Plus, Trash2, Loader2, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
-import { BatchJob, RenderSettings } from "@/types";
+import { AlertTriangle, CheckCircle2, Clock, ListVideo, Loader2, Plus, Trash2, X } from "lucide-react";
+import type React from "react";
+import { useCallback, useEffect, useState } from "react";
 import { deleteBatchJob, enqueueBatch, listBatchJobs } from "@/lib/api";
+import type { BatchJob, RenderSettings } from "@/types";
 
 interface BatchQueueModalProps {
   isOpen: boolean;
@@ -21,7 +22,7 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const fetchJobs = async () => {
+  const fetchJobs = useCallback(async () => {
     setIsLoading(true);
     try {
       const res = await listBatchJobs();
@@ -31,7 +32,7 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -39,7 +40,7 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
       const interval = setInterval(fetchJobs, 4000);
       return () => clearInterval(interval);
     }
-  }, [isOpen]);
+  }, [isOpen, fetchJobs]);
 
   if (!isOpen) return null;
 
@@ -75,15 +76,17 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Batch render queue"
     >
-      <div
-        className="bg-studio-900 border border-studio-700/80 rounded-lg max-w-2xl w-full max-h-[85vh] flex flex-col p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <button
+        type="button"
+        aria-label="Close batch render queue"
+        onClick={onClose}
+        className="fixed inset-0 bg-transparent cursor-default"
+      />
+      <div className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-lg max-w-2xl w-full max-h-[85vh] flex flex-col p-5 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-studio-800">
           <div>
@@ -94,6 +97,7 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
             <p className="text-xs text-studio-400 mt-0.5">Sequential unattended background processing</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="text-studio-400 hover:text-white text-xs font-mono"
           >
@@ -105,10 +109,11 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
         <div className="py-4 space-y-4 overflow-y-auto flex-1">
           {/* Add URLs Area */}
           <div className="space-y-2">
-            <label className="text-xs font-mono text-studio-300 font-medium">
+            <label htmlFor="batch-urls-input" className="text-xs font-mono text-studio-300 font-medium">
               YouTube URLs (one per line):
             </label>
             <textarea
+              id="batch-urls-input"
               value={urlsText}
               onChange={(e) => setUrlsText(e.target.value)}
               placeholder="https://www.youtube.com/watch?v=...\nhttps://youtu.be/..."
@@ -117,6 +122,7 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
             />
             <div className="flex justify-end">
               <button
+                type="button"
                 onClick={handleEnqueue}
                 disabled={isSubmitting || !urlsText.trim()}
                 className="px-4 py-1.5 bg-tally-amber hover:bg-amber-400 text-studio-950 font-medium font-mono text-xs rounded disabled:opacity-40 flex items-center gap-1.5 transition-colors"
@@ -194,6 +200,7 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
                     </div>
 
                     <button
+                      type="button"
                       onClick={() => handleDelete(job.id)}
                       className="p-1.5 rounded bg-studio-900 hover:bg-studio-850 border border-studio-800 text-studio-400 hover:text-tally-red transition-colors"
                       title="Remove from queue"

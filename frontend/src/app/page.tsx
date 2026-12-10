@@ -1,29 +1,32 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { Header } from "@/components/Header";
-import { StudioWorkspace } from "@/components/StudioWorkspace";
-import { HeatmapTimeline } from "@/components/HeatmapTimeline";
-import { LayoutCaptionPlayground } from "@/components/LayoutCaptionPlayground";
-import { ClipCandidateCard } from "@/components/ClipCandidateCard";
-import { UploadKitDrawer } from "@/components/UploadKitDrawer";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Cloud,
+  Download,
+  Eye,
+  Film,
+  Laptop,
+  Layers,
+  Loader2,
+  Sparkles,
+  X,
+} from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
 import { BatchQueueModal } from "@/components/BatchQueueModal";
+import { ClipCandidateCard } from "@/components/ClipCandidateCard";
+import { Header } from "@/components/Header";
+import { HeatmapTimeline } from "@/components/HeatmapTimeline";
+import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
+import { LayoutCaptionPlayground } from "@/components/LayoutCaptionPlayground";
 import { RetentionVaultModal } from "@/components/RetentionVaultModal";
 import { SettingsModal } from "@/components/SettingsModal";
-import { SmartCacheSidebar } from "@/components/SmartCacheSidebar";
-import { TelemetryBar } from "@/components/TelemetryBar";
-import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 import { ShortPreviewModal } from "@/components/ShortPreviewModal";
-
-import {
-  AudioSpike,
-  ClipCandidate,
-  CropOverride,
-  HeatmapPoint,
-  RenderSettings,
-  SystemStatus,
-  VisualSpike,
-} from "@/types";
+import { SmartCacheSidebar } from "@/components/SmartCacheSidebar";
+import { StudioWorkspace } from "@/components/StudioWorkspace";
+import { TelemetryBar } from "@/components/TelemetryBar";
+import { UploadKitDrawer } from "@/components/UploadKitDrawer";
 import {
   analyzeVideo,
   getCachedVideo,
@@ -36,25 +39,21 @@ import {
 import { useTelemetry } from "@/lib/sse";
 import {
   DEFAULT_LOCAL_WORKER_URL,
-  WINDOWS_INSTALLER_URL,
   getWorkerBaseUrl,
   getWorkerToken,
   setWorkerConfig,
+  WINDOWS_INSTALLER_URL,
   WORKER_CHANGED_EVENT,
 } from "@/lib/workerConfig";
 import {
-  Film,
-  Sparkles,
-  Layers,
-  AlertTriangle,
-  CheckCircle2,
-  X,
-  Eye,
-  Download,
-  Cloud,
-  Laptop,
-  Loader2,
-} from "lucide-react";
+  type AudioSpike,
+  type ClipCandidate,
+  CropOverride,
+  type HeatmapPoint,
+  type RenderSettings,
+  type SystemStatus,
+  type VisualSpike,
+} from "@/types";
 
 export default function StudioPage() {
   const { telemetry, isConnected } = useTelemetry();
@@ -86,10 +85,13 @@ export default function StudioPage() {
     enable_retention_bar: true,
     enable_loop_bridge: true,
     enable_music_bed: false,
+    enable_scene_detect: true,
+    enable_kokoro_tts: true,
+    enable_whisperx: false,
     caption_theme: "vice_city_neon",
     caption_language: "hinglish",
     caption_density: "opus_3",
-    layout_mode: "split",
+    layout_mode: "auto",
     manual_gemini_mode: false,
     commentary_voice: "en-US-GuyNeural",
   });
@@ -120,7 +122,7 @@ export default function StudioPage() {
   const [previewClip, setPreviewClip] = useState<ClipCandidate | null>(null);
   const [lastRenderedClip, setLastRenderedClip] = useState<ClipCandidate | null>(null);
 
-  const closeAllOverlays = () => {
+  const closeAllOverlays = useCallback(() => {
     setIsSettingsOpen(false);
     setIsBatchOpen(false);
     setIsVaultOpen(false);
@@ -128,7 +130,7 @@ export default function StudioPage() {
     setIsShortcutsOpen(false);
     setUploadKitClip(null);
     setPreviewClip(null);
-  };
+  }, []);
 
   const openOverlay = (target: "settings" | "batch" | "vault" | "cache" | "shortcuts") => {
     closeAllOverlays();
@@ -158,10 +160,11 @@ export default function StudioPage() {
     };
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, []);
+  }, [closeAllOverlays]);
 
   // Hardware Capability Check (initial + automatic refresh whenever backend comes online or worker changes)
   useEffect(() => {
+    if (!isConnected && typeof window === "undefined") return;
     let active = true;
     setCloudUrlInput(getWorkerBaseUrl());
     setCloudTokenInput(getWorkerToken());
@@ -459,6 +462,7 @@ export default function StudioPage() {
                 </button>
               )}
               <button
+                type="button"
                 onClick={() => setErrorMessage(null)}
                 aria-label="Dismiss error"
                 className="p-1 hover:text-white rounded transition-colors"
@@ -505,6 +509,7 @@ export default function StudioPage() {
                 );
               })()}
               <button
+                type="button"
                 onClick={() => setSuccessMessage(null)}
                 aria-label="Dismiss notification"
                 className="p-1 hover:text-white rounded transition-colors"
@@ -603,6 +608,7 @@ export default function StudioPage() {
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs font-mono">
                 <span className="text-studio-500 text-[11px]">Quick test:</span>
                 <button
+                  type="button"
                   onClick={() => setUrl("https://www.youtube.com/watch?v=NBV_oeNEaxw")}
                   className="px-2.5 py-1 rounded-md bg-studio-800 hover:bg-studio-750 border border-studio-700 text-studio-300 hover:text-white transition-all btn-tactile text-[11px] shadow-sm"
                 >

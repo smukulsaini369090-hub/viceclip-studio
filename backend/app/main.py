@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -172,8 +172,18 @@ _webui_dir = next(
     ),
     None,
 )
+class _WebUIStaticFiles(StaticFiles):
+    """Serve prebuilt frontend assets while keeping unmatched `/api/*` responses strictly JSON."""
+
+    async def get_response(self, path: str, scope) -> Response:
+        clean = path.replace("\\", "/").strip("/")
+        if clean == "api" or clean.startswith("api/"):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return await super().get_response(path, scope)
+
+
 if _webui_dir is not None:
-    app.mount("/", StaticFiles(directory=str(_webui_dir), html=True), name="webui")
+    app.mount("/", _WebUIStaticFiles(directory=str(_webui_dir), html=True), name="webui")
 else:
     @app.get("/", include_in_schema=False)
     async def root_worker_info() -> dict:

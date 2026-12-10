@@ -1,0 +1,16 @@
+[tool.ruff]
+target-version = "py312"
+exclude = [
+    ".venv",
+    ".git",
+    ".agents",
+    "frontend/node_modules",
+    "frontend/.next",
+    "frontend/out",
+    "models",
+    "cache",
+    "output",
+]
+
+[tool.ruff.lint]
+select = ["E7", "E9", "F", "W", "B006", "B010"]

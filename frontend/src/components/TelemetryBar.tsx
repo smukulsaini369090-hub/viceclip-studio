@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
-import { HardDrive, ChevronUp, ChevronDown } from "lucide-react";
-import { PipelineTelemetry } from "@/types";
+import { ChevronDown, ChevronUp, HardDrive } from "lucide-react";
+import type React from "react";
+import { useState } from "react";
+import type { PipelineTelemetry } from "@/types";
 
 interface TelemetryBarProps {
   telemetry: PipelineTelemetry;
@@ -85,6 +86,7 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({ telemetry }) => {
 
           {/* Console Toggle */}
           <button
+            type="button"
             onClick={() => setIsConsoleOpen(!isConsoleOpen)}
             className="p-1 rounded bg-studio-900 hover:bg-studio-850 border border-studio-800 text-studio-400 hover:text-white transition-colors"
             title="Toggle console log stream"

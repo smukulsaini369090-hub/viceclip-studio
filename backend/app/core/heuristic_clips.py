@@ -12,8 +12,6 @@ guaranteeing the user always receives 4-6 ranked clips ready for 60fps render.
 
 from __future__ import annotations
 
-import json
-from typing import Optional
 from app.db.models import (
     AudioSpike,
     ClipCandidate,
@@ -123,7 +121,6 @@ def generate_heuristic_clips(
         if clip_dur < 12.0:
             actual_end = min(duration_sec, actual_start + 25.0)
 
-        composite = round(score, 1)
         card = ViralityScorecard(
             three_second_visual_hook=min(100.0, round(score * 1.02, 1)),
             replay_loop_factor=min(100.0, round(score * 0.95, 1)),
@@ -138,15 +135,15 @@ def generate_heuristic_clips(
                 start_sec=round(actual_start, 1),
                 end_sec=round(actual_end, 1),
                 virality=card,
-                top_banner_text_a=f"WAIT FOR THIS IN GTA 6!",
-                top_banner_text_b=f"IS THIS REALLY GTA 6?!",
+                top_banner_text_a="WAIT FOR THIS IN GTA 6!",
+                top_banner_text_b="IS THIS REALLY GTA 6?!",
                 needs_easter_egg_zoom=False,
                 easter_egg_description="",
                 upload_kit=UploadKit(
                     titles=[
                         f"{title_text} #GTA6",
-                        f"You Won't Believe This in GTA 6!",
-                        f"Rockstar Didn't Want You To Notice This",
+                        "You Won't Believe This in GTA 6!",
+                        "Rockstar Didn't Want You To Notice This",
                     ],
                     hashtags=["#GTA6", "#Shorts", "#Gaming", "#GrandTheftAuto6"],
                     pinned_comment="What did you think of this moment? Drop your thoughts below!",

@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect } from "react";
-import { X, Keyboard, Command } from "lucide-react";
+import { Command, Keyboard, X } from "lucide-react";
+import type React from "react";
+import { useEffect } from "react";
 
 interface KeyboardShortcutsModalProps {
   isOpen: boolean;
@@ -47,15 +48,17 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Keyboard shortcuts"
     >
-      <div
-        className="bg-studio-900 border border-studio-700/80 rounded-xl max-w-lg w-full max-h-[85vh] flex flex-col p-5 shadow-2xl ring-1 ring-white/5"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <button
+        type="button"
+        aria-label="Close keyboard shortcuts overlay"
+        onClick={onClose}
+        className="fixed inset-0 bg-transparent cursor-default"
+      />
+      <div className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-xl max-w-lg w-full max-h-[85vh] flex flex-col p-5 shadow-2xl ring-1 ring-white/5">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-studio-800">
           <div>
@@ -66,6 +69,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
             <p className="text-xs text-studio-400 mt-0.5">Hardware NLE editing hotkeys</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close keyboard shortcuts"
             className="text-studio-400 hover:text-white text-xs font-mono p-1 rounded hover:bg-studio-800 transition-colors"
@@ -82,16 +86,16 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
                 {cat}
               </div>
               <div className="space-y-1.5">
-                {SHORTCUTS.filter((s) => s.category === cat).map((item, idx) => (
+                {SHORTCUTS.filter((s) => s.category === cat).map((item) => (
                   <div
-                    key={idx}
+                    key={`${cat}-${item.description}`}
                     className="flex items-center justify-between py-1.5 px-2.5 rounded bg-studio-950 border border-studio-800 text-xs font-mono"
                   >
                     <span className="text-studio-200">{item.description}</span>
                     <div className="flex items-center gap-1">
-                      {item.keys.map((k, kIdx) => (
+                      {item.keys.map((k) => (
                         <kbd
-                          key={kIdx}
+                          key={`${item.description}-${k}`}
                           className="px-2 py-0.5 rounded bg-studio-850 border border-studio-700 text-studio-100 text-[11px] shadow-sm font-semibold"
                         >
                           {k}
@@ -109,6 +113,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
         <div className="pt-3 border-t border-studio-800 flex items-center justify-between text-[11px] font-mono text-studio-500">
           <span>Press <kbd className="px-1.5 py-0.5 rounded bg-studio-800 border border-studio-700 text-studio-300">?</kbd> anywhere to toggle this guide</span>
           <button
+            type="button"
             onClick={onClose}
             className="px-3 py-1 bg-studio-800 hover:bg-studio-700 text-studio-200 rounded text-xs transition-colors"
           >

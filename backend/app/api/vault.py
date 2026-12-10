@@ -8,7 +8,6 @@ Viewed vs Swiped %) to train the Self-Learning Viral Brain.
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 

@@ -199,6 +199,61 @@ class TestUrlParser(unittest.TestCase):
             else:
                 self.assertEqual(root.json().get("status"), "worker_ready")
 
+            # Unmatched /api/* route must always return JSON 404 (not WebUI 404.html)
+            missing_api = client.get("/api/does-not-exist")
+            self.assertEqual(missing_api.status_code, 404)
+            self.assertEqual(missing_api.json().get("detail"), "Not Found")
+
+            # HEAD download endpoint must return 200 with Content-Length / attachment header
+            cfg = get_settings()
+            orig_out = cfg.output_dir
+            try:
+                with tempfile.TemporaryDirectory() as tmp_out:
+                    cfg.output_dir = tmp_out
+                    clip_dir = Path(tmp_out) / "clips" / "dQw4w9WgXcQ"
+                    clip_dir.mkdir(parents=True, exist_ok=True)
+                    sample_mp4 = clip_dir / "clip_1_variant_A.mp4"
+                    sample_mp4.write_bytes(b"ftypmp42" * 4)
+
+                    head_resp = client.head("/api/render/download/dQw4w9WgXcQ/clip_1_variant_A.mp4")
+                    self.assertEqual(head_resp.status_code, 200)
+                    self.assertIn("attachment", head_resp.headers.get("content-disposition", ""))
+                    self.assertEqual(head_resp.headers.get("content-length"), str(sample_mp4.stat().st_size))
+            finally:
+                cfg.output_dir = orig_out
+
+    def test_persistent_facecam_spatial_cluster_filter(self):
+        from app.core.framing_engine import BoundingBox, _select_persistent_facecam_cluster
+
+        # 5 tight corner webcam hits + 1 stray center character -> locks on corner webcam
+        webcam_frames = [
+            [BoundingBox(x=0.04, y=0.58, w=0.18, h=0.31)],
+            [BoundingBox(x=0.05, y=0.59, w=0.18, h=0.31), BoundingBox(x=0.58, y=0.35, w=0.14, h=0.25)],
+            [BoundingBox(x=0.04, y=0.58, w=0.19, h=0.32)],
+            [BoundingBox(x=0.03, y=0.57, w=0.18, h=0.30)],
+            [BoundingBox(x=0.06, y=0.60, w=0.17, h=0.31)],
+            [],
+            [],
+            [],
+        ]
+        found = _select_persistent_facecam_cluster(webcam_frames, sample_count=8)
+        self.assertIsNotNone(found)
+        self.assertLess(found.x, 0.10)
+        self.assertGreater(found.y, 0.50)
+
+        # Trailer / cinematic video where faces move across shots -> no persistent webcam
+        trailer_frames = [
+            [BoundingBox(x=0.12, y=0.35, w=0.14, h=0.25)],
+            [BoundingBox(x=0.52, y=0.22, w=0.12, h=0.22)],
+            [BoundingBox(x=0.72, y=0.68, w=0.07, h=0.12)],
+            [BoundingBox(x=0.73, y=0.71, w=0.07, h=0.12)],
+            [BoundingBox(x=0.31, y=0.41, w=0.15, h=0.26)],
+            [],
+            [],
+            [],
+        ]
+        self.assertIsNone(_select_persistent_facecam_cluster(trailer_frames, sample_count=8))
+
 
 if __name__ == "__main__":
     unittest.main()

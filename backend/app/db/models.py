@@ -203,12 +203,24 @@ class RenderSettings(BaseModel):
         description="Caption phrase pacing: slam_1 (1-word slam) | opus_3 (2-3 word Opus pop)",
     )
     layout_mode: Literal["auto", "split", "pure_916", "blurred"] = Field(
-        default="split",
+        default="auto",
         description="9:16 vertical composition layout mode",
     )
     manual_gemini_mode: bool = Field(default=False, description="Manual copy-paste Gemini web mode")
     commentary_voice: str = Field(default="en-US-GuyNeural", description="edge-tts voice name")
     custom_crop: Optional[dict] = Field(default=None, description="Custom 9:16 crop box {x, y, w, h}")
+    enable_scene_detect: bool = Field(
+        default=True,
+        description="Snap clip start/end cleanly to CPU PySceneDetect camera cuts",
+    )
+    enable_kokoro_tts: bool = Field(
+        default=True,
+        description="Prefer local offline Kokoro-ONNX voice synthesis with edge-tts fallback",
+    )
+    enable_whisperx: bool = Field(
+        default=False,
+        description="Opt-in sequential WhisperX forced word-level caption alignment",
+    )
 
 
 class AnalyzeRequest(BaseModel):

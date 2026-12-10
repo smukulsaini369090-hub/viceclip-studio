@@ -30,7 +30,6 @@ from app.core.prompt_builder import (
 )
 from app.db.models import (
     AudioSpike,
-    ClipCandidate,
     GeminiTestResult,
     HeatmapPoint,
     TimestampedComment,

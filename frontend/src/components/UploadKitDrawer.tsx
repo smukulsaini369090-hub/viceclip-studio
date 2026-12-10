@@ -1,19 +1,20 @@
 "use client";
 
-import React, { useState } from "react";
 import {
-  X,
-  Copy,
   Check,
-  FolderOpen,
-  MessageSquare,
-  Hash,
-  Type,
+  Copy,
   Download,
   Eye,
+  FolderOpen,
+  Hash,
+  MessageSquare,
+  Type,
+  X,
 } from "lucide-react";
-import { ClipCandidate } from "@/types";
+import type React from "react";
+import { useState } from "react";
 import { getClipMediaUrls, openOutputFolder } from "@/lib/api";
+import type { ClipCandidate } from "@/types";
 
 interface UploadKitDrawerProps {
   clip: ClipCandidate | null;
@@ -114,15 +115,17 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex justify-end"
-      onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Upload kit"
     >
-      <div
-        className="w-full max-w-md bg-studio-900 border-l border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto h-full"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <button
+        type="button"
+        aria-label="Close upload kit overlay"
+        onClick={onClose}
+        className="fixed inset-0 bg-transparent cursor-default"
+      />
+      <div className="relative z-10 w-full max-w-md bg-studio-900 border-l border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto h-full">
         {/* Drawer Header */}
         <div className="flex items-center justify-between pb-4 border-b border-studio-800">
           <div>
@@ -135,6 +138,7 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
             <p className="text-xs text-studio-400 mt-0.5">Optimized for YouTube Shorts distribution</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close upload kit"
             className="p-1.5 rounded bg-studio-800 hover:bg-studio-700 text-studio-400 hover:text-white transition-colors"
@@ -150,18 +154,19 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
             <Type className="w-3.5 h-3.5 text-studio-400" />
             <span>Headline variants</span>
           </div>
-          {titles.map((title, idx) => (
+          {titles.map((title) => ({ id: `${clip.clip_id}-title-${title}`, text: title })).map((item) => (
             <div
-              key={idx}
+              key={item.id}
               className="p-3 rounded bg-studio-950 border border-studio-800 flex items-center justify-between gap-2 group"
             >
-              <span className="text-xs text-studio-200 line-clamp-2 leading-relaxed">{title}</span>
+              <span className="text-xs text-studio-200 line-clamp-2 leading-relaxed">{item.text}</span>
               <button
-                onClick={() => copyToClipboard(title, `title-${idx}`)}
+                type="button"
+                onClick={() => copyToClipboard(item.text, item.id)}
                 className="p-1.5 rounded bg-studio-850 hover:bg-studio-800 border border-studio-800 text-studio-400 hover:text-studio-200 shrink-0 transition-colors"
                 title="Copy title"
               >
-                {copiedKey === `title-${idx}` ? (
+                {copiedKey === item.id ? (
                   <Check className="w-3.5 h-3.5 text-tally-emerald" />
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
@@ -179,6 +184,7 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
               <span>Targeted hashtags</span>
             </span>
             <button
+              type="button"
               onClick={() => copyToClipboard(hashtags, "hashtags")}
               className="text-[11px] text-studio-400 hover:text-studio-200 flex items-center gap-1 font-mono transition-colors"
             >
@@ -208,6 +214,7 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
               <span>Pinned comment hook</span>
             </span>
             <button
+              type="button"
               onClick={() => copyToClipboard(pinnedComment, "comment")}
               className="text-[11px] text-studio-400 hover:text-studio-200 flex items-center gap-1 font-mono transition-colors"
             >
@@ -270,6 +277,7 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
           )}
 
           <button
+            type="button"
             onClick={handleDownloadBundle}
             className="w-full py-2.5 bg-studio-800 hover:bg-studio-750 border border-tally-amber/40 hover:border-tally-amber text-tally-amber hover:text-white rounded-lg text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all btn-tactile shadow-studio-card"
           >
@@ -278,6 +286,7 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
           </button>
 
           <button
+            type="button"
             onClick={handleOpenFolder}
             className="w-full py-2.5 bg-studio-850 hover:bg-studio-800 border border-studio-700 text-studio-300 hover:text-white rounded-lg text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all btn-tactile shadow-sm"
           >

@@ -1,6 +1,5 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
 import {
   Download,
   ExternalLink,
@@ -10,8 +9,10 @@ import {
   Layers,
   X,
 } from "lucide-react";
-import { ClipCandidate } from "@/types";
+import type React from "react";
+import { useEffect, useRef, useState } from "react";
 import { getClipMediaUrls } from "@/lib/api";
+import type { ClipCandidate } from "@/types";
 
 interface ShortPreviewModalProps {
   clip: ClipCandidate | null;
@@ -32,9 +33,11 @@ export const ShortPreviewModal: React.FC<ShortPreviewModalProps> = ({
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    setVariant("A");
-    setVideoError(null);
-  }, [clip?.clip_id, clip?.variant_a_url, clip?.variant_b_url]);
+    if (clip !== undefined) {
+      setVariant("A");
+      setVideoError(null);
+    }
+  }, [clip]);
 
   // Accessible Escape + Tab focus trapping + focus restoration
   useEffect(() => {
@@ -89,15 +92,19 @@ export const ShortPreviewModal: React.FC<ShortPreviewModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
-      onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Rendered short video preview"
     >
+      <button
+        type="button"
+        aria-label="Close short video preview overlay"
+        onClick={onClose}
+        className="fixed inset-0 bg-transparent cursor-default"
+      />
       <div
         ref={dialogRef}
-        className="bg-studio-900 border border-studio-700/80 rounded-xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl ring-1 ring-white/5"
-        onClick={(e) => e.stopPropagation()}
+        className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl ring-1 ring-white/5"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-studio-800 gap-3">
@@ -113,6 +120,7 @@ export const ShortPreviewModal: React.FC<ShortPreviewModalProps> = ({
           </div>
 
           <button
+            type="button"
             ref={closeBtnRef}
             onClick={onClose}
             aria-label="Close short video preview"
@@ -142,7 +150,9 @@ export const ShortPreviewModal: React.FC<ShortPreviewModalProps> = ({
                     )
                   }
                   className="w-full h-full object-contain bg-black"
-                />
+                >
+                  <track kind="captions" srcLang="en" label="English" />
+                </video>
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2 text-xs text-studio-300">
                   <Film className="w-7 h-7 text-studio-500" />

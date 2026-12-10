@@ -36,14 +36,10 @@ _LOUDNORM_JSON_RE = re.compile(r"\{[^{}]*\"input_i\"[^{}]*\}", re.DOTALL)
 
 
 def _run_cmd(cmd: list[str], timeout: int = 180) -> subprocess.CompletedProcess:
-    """Run subprocess silently on Windows."""
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        creationflags=_WIN_CREATE_NO_WINDOW,
-    )
+    """Run subprocess silently on Windows with process-tree cleanup."""
+    from app.core.proc_utils import run_subprocess_safe
+
+    return run_subprocess_safe(cmd, timeout=timeout)
 
 
 def separate_stems_sync(

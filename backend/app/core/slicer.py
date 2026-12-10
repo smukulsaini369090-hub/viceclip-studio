@@ -23,7 +23,6 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from app.config import get_settings
 
@@ -49,13 +48,9 @@ class SlicedClip:
 
 def _run_cmd(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
     """Execute subprocess synchronously without opening console windows on Windows."""
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        creationflags=_WIN_CREATE_NO_WINDOW,
-    )
+    from app.core.proc_utils import run_subprocess_safe
+
+    return run_subprocess_safe(cmd, timeout=timeout)
 
 
 def slice_clip_sync(
@@ -67,16 +62,46 @@ def slice_clip_sync(
     output_dir: str,
     pre_roll_sec: float = 1.5,
     post_roll_sec: float = 1.0,
+    snap_to_scenes: bool = False,
 ) -> SlicedClip:
     """
     Synchronously slices a single candidate clip with pre-roll buffer.
-    Uses FFmpeg `-ss ... -i ... -t ... -c copy` for near-instant lossless extraction.
+    Uses FFmpeg `-ss ... -i ... -t ... -c copy` for near-instant lossless extraction,
+    and optionally snaps cut boundaries onto CPU PySceneDetect camera cuts.
     """
     settings = get_settings()
     ffmpeg_bin = settings.ffmpeg_path
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    orig_duration = max(0.5, end_sec - start_sec)
+    if snap_to_scenes:
+        from app.core.scene_cuts import detect_scene_boundaries_sync, snap_boundaries_to_scene_cuts
+
+        cuts = detect_scene_boundaries_sync(
+            source_video,
+            start_sec=max(0.0, start_sec - 2.5),
+            end_sec=end_sec + 2.5,
+        )
+        if cuts:
+            new_start, new_end, snapped = snap_boundaries_to_scene_cuts(
+                start_sec,
+                end_sec,
+                cuts,
+                min_duration_sec=max(1.0, orig_duration * 0.6),
+                max_duration_sec=max(65.0, orig_duration + 4.0),
+            )
+            if snapped:
+                logger.info(
+                    "PySceneDetect snapped '%s' bounds [%.2f, %.2f] -> [%.2f, %.2f]",
+                    clip_id,
+                    start_sec,
+                    end_sec,
+                    new_start,
+                    new_end,
+                )
+                start_sec, end_sec = new_start, new_end
 
     target_duration = max(0.5, end_sec - start_sec)
 

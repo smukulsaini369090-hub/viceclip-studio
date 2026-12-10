@@ -15,9 +15,7 @@ definition so the Viral Brain returns Pydantic-valid data.
 
 from __future__ import annotations
 
-import json
 import logging
-from typing import Optional
 
 from app.core.gta6_lore import build_lore_context
 from app.db.models import (

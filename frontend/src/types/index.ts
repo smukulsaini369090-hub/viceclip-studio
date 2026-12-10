@@ -59,6 +59,9 @@ export interface RenderSettings {
   enable_retention_bar?: boolean;
   enable_loop_bridge?: boolean;
   enable_music_bed?: boolean;
+  enable_scene_detect?: boolean;
+  enable_kokoro_tts?: boolean;
+  enable_whisperx?: boolean;
   caption_theme: "vice_city_neon" | "rockstar_bold" | "clean_minimal";
   caption_language?: "hinglish" | "english";
   caption_density?: "slam_1" | "opus_3";

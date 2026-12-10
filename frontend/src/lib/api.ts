@@ -1,4 +1,5 @@
-import {
+import { getWorkerBaseUrl, getWorkerToken, normalizeWorkerUrl } from "@/lib/workerConfig";
+import type {
   BatchJob,
   CachedVideo,
   ClipCandidate,
@@ -11,7 +12,6 @@ import {
   TrimAdjustment,
   UploadKit,
 } from "@/types";
-import { getWorkerBaseUrl, getWorkerToken, normalizeWorkerUrl } from "@/lib/workerConfig";
 
 export function getApiBaseUrl(): string {
   return getWorkerBaseUrl();

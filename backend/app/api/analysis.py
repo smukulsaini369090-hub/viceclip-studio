@@ -7,15 +7,13 @@ and SQLite Smart Cache management.
 
 from __future__ import annotations
 
-import json
 import logging
-from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
 from app.api.telemetry import broadcast_telemetry
 from app.core.gemini_brain import parse_manual_response
-from app.core.yt_extractor import YouTubeAuthRequiredError, normalize_video_id
+from app.core.yt_extractor import YouTubeAuthRequiredError
 from app.db.database import (
     cache_delete_video,
     cache_get_video,

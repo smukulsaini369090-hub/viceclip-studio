@@ -197,7 +197,7 @@ def test_synthetic_render() -> bool:
         from app.core.ass_captions import generate_ass_file
         from app.core.framing_engine import BoundingBox, compile_framing_filter
         from app.core.nvenc_renderer import extract_cover_thumbnail_sync, render_short_sync
-        from app.db.models import CropOverride, TranscriptSegment
+        from app.db.models import TranscriptSegment
 
         cfg = get_settings()
         test_dir = Path(cfg.output_dir) / "smoke_test"

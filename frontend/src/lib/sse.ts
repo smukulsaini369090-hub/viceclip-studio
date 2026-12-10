@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { PipelineTelemetry } from "@/types";
 import { getWorkerBaseUrl, getWorkerToken, WORKER_CHANGED_EVENT } from "@/lib/workerConfig";
+import type { PipelineTelemetry } from "@/types";
 
 export function useTelemetry() {
   const [telemetry, setTelemetry] = useState<PipelineTelemetry>({

@@ -1,7 +1,6 @@
 import ast
 import pathlib
 import re
-import sys
 
 root = pathlib.Path("backend")
 issues = []
@@ -20,8 +19,8 @@ for py in py_files:
         or (isinstance(n, ast.ImportFrom) and n.module == "sys")
         for n in ast.walk(tree)
     )
-    if re.search(r"\bsys\.", src) and not has_sys_import:
-        issues.append(f"[MISSING_IMPORT] {py} uses 'sys.' without importing sys")
+    if re.search(r"\bsys" + r"\.", src) and not has_sys_import:
+        issues.append(f"[MISSING_IMPORT] {py} references the sys module without importing sys")
 
     if ("librosa.load" in src or "sf.SoundFile" in src or "sf.read" in src) and "ffmpeg" not in src.lower():
         issues.append(f"[AUDIO_DECODE] {py} calls soundfile/librosa without ffmpeg fallback")

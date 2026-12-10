@@ -80,3 +80,12 @@ certs/*.key
 *.sqlite
 *.sqlite3
 # <<< ANTIGRAVITY SECURITY SHIELD <<<
+# Antigravity Handoff, Archives & Heavy Local Weights
+.agents/HANDOFF.md
+.agents/_legacy_archive/
+models/
+*.onnx
+*.bin
+*.pt
+playwright-report/
+test-results/

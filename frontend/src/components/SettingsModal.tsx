@@ -1,24 +1,24 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
 import {
-  X,
-  Settings as SettingsIcon,
-  Cpu,
-  Key,
-  CheckCircle2,
   AlertCircle,
+  CheckCircle2,
+  Cloud,
+  Cpu,
+  Download,
+  Key,
+  Laptop,
   Loader2,
   Save,
-  ShieldCheck,
-  Upload,
-  Trash2,
   Server,
-  Cloud,
-  Laptop,
-  Download,
+  Settings as SettingsIcon,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
 } from "lucide-react";
-import { GeminiTestResult, SettingsResponse, SystemStatus } from "@/types";
+import type React from "react";
+import { useEffect, useState } from "react";
 import {
   getSettings,
   getSystemStatus,
@@ -28,13 +28,14 @@ import {
 } from "@/lib/api";
 import {
   DEFAULT_LOCAL_WORKER_URL,
-  WINDOWS_INSTALLER_URL,
   getWorkerBaseUrl,
   getWorkerToken,
   isLocalWorkerUrl,
   resetWorkerToLocal,
   setWorkerConfig,
+  WINDOWS_INSTALLER_URL,
 } from "@/lib/workerConfig";
+import type { GeminiTestResult, SettingsResponse, SystemStatus } from "@/types";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -202,15 +203,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Settings and hardware diagnostics"
     >
-      <div
-        className="bg-studio-900 border border-studio-700/80 rounded-lg max-w-xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <button
+        type="button"
+        aria-label="Close settings modal overlay"
+        onClick={onClose}
+        className="fixed inset-0 bg-transparent cursor-default"
+      />
+      <div className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-lg max-w-xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-studio-800">
           <div>
@@ -221,6 +224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <p className="text-xs text-studio-400 mt-0.5">Configure Gemini API and inspect hardware acceleration</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="text-studio-400 hover:text-white text-xs font-mono"
           >
@@ -316,11 +320,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Gemini API Key */}
           <div className="space-y-2">
-            <label className="text-xs font-mono text-studio-300 flex items-center gap-1.5 font-medium">
+            <label htmlFor="settings-gemini-api-key" className="text-xs font-mono text-studio-300 flex items-center gap-1.5 font-medium">
               <Key className="w-3.5 h-3.5 text-studio-400" />
               <span>Gemini API key:</span>
             </label>
             <input
+              id="settings-gemini-api-key"
               type="password"
               placeholder={settings?.gemini_api_key_set ? "•••••••••••••••••••••••• (Configured)" : "Enter Gemini API Key..."}
               value={apiKey}
@@ -335,10 +340,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Model Configuration */}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-mono text-studio-400 block mb-1">
+              <label htmlFor="settings-fast-model" className="text-xs font-mono text-studio-400 block mb-1">
                 Fast / scoring model:
               </label>
               <input
+                id="settings-fast-model"
                 type="text"
                 value={fastModel}
                 onChange={(e) => setFastModel(e.target.value)}
@@ -346,10 +352,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </div>
             <div>
-              <label className="text-xs font-mono text-studio-400 block mb-1">
+              <label htmlFor="settings-deep-model" className="text-xs font-mono text-studio-400 block mb-1">
                 Deep reasoning model:
               </label>
               <input
+                id="settings-deep-model"
                 type="text"
                 value={deepModel}
                 onChange={(e) => setDeepModel(e.target.value)}
@@ -361,6 +368,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Test Connection Button & Result */}
           <div className="space-y-2">
             <button
+              type="button"
               onClick={handleTestConnection}
               disabled={isTesting}
               className="px-4 py-2 bg-studio-800 hover:bg-studio-750 border border-studio-700 text-studio-200 hover:text-white rounded text-xs font-mono flex items-center gap-2 transition-colors disabled:opacity-50"
@@ -525,12 +533,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
           <div className="flex gap-2">
             <button
+              type="button"
               onClick={onClose}
               className="px-4 py-2 rounded bg-studio-800 hover:bg-studio-700 text-xs font-mono text-studio-300 transition-colors"
             >
               Cancel
             </button>
             <button
+              type="button"
               onClick={handleSaveSettings}
               disabled={isSaving}
               className="px-5 py-2 bg-tally-amber hover:bg-amber-400 text-studio-950 font-medium font-mono text-xs rounded disabled:opacity-40 flex items-center gap-1.5 transition-colors shadow-sm"

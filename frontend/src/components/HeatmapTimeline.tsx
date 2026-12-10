@@ -1,19 +1,20 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
 import {
-  Play,
-  Pause,
-  RotateCcw,
-  Volume2,
-  VolumeX,
-  Repeat,
   ChevronLeft,
   ChevronRight,
   Flame,
+  Pause,
+  Play,
+  Repeat,
+  RotateCcw,
+  Volume2,
+  VolumeX,
   Zap,
 } from "lucide-react";
-import { AudioSpike, ClipCandidate, HeatmapPoint, VisualSpike } from "@/types";
+import type React from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { AudioSpike, ClipCandidate, HeatmapPoint, VisualSpike } from "@/types";
 
 interface HeatmapTimelineProps {
   videoSrc: string;
@@ -47,12 +48,13 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
   const [trimEnd, setTrimEnd] = useState(activeClip ? activeClip.end_sec : Math.min(30, durationSec));
 
   // Reset playhead only when switching to a different clip ID
+  const activeClipId = activeClip?.clip_id;
+  const activeClipStart = activeClip?.start_sec;
   useEffect(() => {
-    if (activeClip && videoRef.current) {
-      videoRef.current.currentTime = activeClip.start_sec;
+    if (activeClipId && activeClipStart !== undefined && videoRef.current) {
+      videoRef.current.currentTime = activeClipStart;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeClip?.clip_id]);
+  }, [activeClipId, activeClipStart]);
 
   // Keep trim bounds synced with activeClip without disturbing playhead
   useEffect(() => {
@@ -60,7 +62,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
       setTrimStart(activeClip.start_sec);
       setTrimEnd(activeClip.end_sec);
     }
-  }, [activeClip?.start_sec, activeClip?.end_sec]);
+  }, [activeClip]);
 
   // Video Time Update & Infinite Loop Simulation
   const handleTimeUpdate = () => {
@@ -75,6 +77,23 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
       }
     }
   };
+
+  const nudgeTrim = useCallback(
+    (handle: "start" | "end", delta: number) => {
+      if (!activeClip) return;
+      if (handle === "start") {
+        const next = Math.round(Math.max(0, Math.min(trimEnd - 1.0, trimStart + delta)) * 10) / 10;
+        setTrimStart(next);
+        onUpdateTrim(activeClip.clip_id, next, trimEnd);
+      } else {
+        const maxEnd = durationSec > 0 ? durationSec : Math.max(trimEnd + delta, trimStart + 1.0);
+        const next = Math.round(Math.min(maxEnd, Math.max(trimStart + 1.0, trimEnd + delta)) * 10) / 10;
+        setTrimEnd(next);
+        onUpdateTrim(activeClip.clip_id, trimStart, next);
+      }
+    },
+    [activeClip, durationSec, onUpdateTrim, trimStart, trimEnd]
+  );
 
   // Keyboard Shortcuts (Space, J, K, L, I, O, Left/Right arrow)
   useEffect(() => {
@@ -122,7 +141,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [durationSec, trimStart, trimEnd]);
+  }, [durationSec, trimStart, trimEnd, nudgeTrim]);
 
   const togglePlay = () => {
     if (!videoRef.current) return;
@@ -139,20 +158,6 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
     if (!videoRef.current) return;
     videoRef.current.muted = !isMuted;
     setIsMuted(!isMuted);
-  };
-
-  const nudgeTrim = (handle: "start" | "end", delta: number) => {
-    if (!activeClip) return;
-    if (handle === "start") {
-      const next = Math.round(Math.max(0, Math.min(trimEnd - 1.0, trimStart + delta)) * 10) / 10;
-      setTrimStart(next);
-      onUpdateTrim(activeClip.clip_id, next, trimEnd);
-    } else {
-      const maxEnd = durationSec > 0 ? durationSec : Math.max(trimEnd + delta, trimStart + 1.0);
-      const next = Math.round(Math.min(maxEnd, Math.max(trimStart + 1.0, trimEnd + delta)) * 10) / 10;
-      setTrimEnd(next);
-      onUpdateTrim(activeClip.clip_id, trimStart, next);
-    }
   };
 
   const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -240,7 +245,9 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
             className="w-full h-full object-contain"
-          />
+          >
+            <track kind="captions" srcLang="en" label="English" />
+          </video>
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center text-studio-500 text-xs font-mono gap-2">
             <Play className="w-8 h-8 opacity-40 text-studio-600" />
@@ -252,13 +259,17 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity flex items-end justify-between p-3 sm:p-4 pointer-events-none">
           <div className="flex items-center gap-2 pointer-events-auto">
             <button
+              type="button"
               onClick={togglePlay}
+              aria-label={isPlaying ? "Pause video" : "Play video"}
               className="p-2 rounded bg-studio-100 text-studio-950 hover:bg-white transition-colors"
             >
               {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current" />}
             </button>
             <button
+              type="button"
               onClick={toggleMute}
+              aria-label={isMuted ? "Unmute video" : "Mute video"}
               className="p-2 rounded bg-studio-800 text-studio-200 hover:bg-studio-700 transition-colors"
             >
               {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -267,6 +278,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
 
           <div className="flex items-center gap-2 pointer-events-auto">
             <button
+              type="button"
               onClick={() => setIsLooping(!isLooping)}
               className={`px-3 py-1.5 rounded text-xs font-mono flex items-center gap-1.5 border transition-colors ${
                 isLooping
@@ -286,7 +298,23 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
       <div className="flex flex-col gap-1.5">
         <div
           ref={timelineRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="Seek video timeline"
+          aria-valuemin={0}
+          aria-valuemax={Math.max(1, Math.round(durationSec))}
+          aria-valuenow={Math.round(currentTime)}
           onClick={handleTimelineClick}
+          onKeyDown={(e) => {
+            if (!videoRef.current || durationSec <= 0) return;
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 1);
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              videoRef.current.currentTime = Math.min(durationSec, videoRef.current.currentTime + 1);
+            }
+          }}
           className="relative h-20 bg-studio-950 border border-studio-800 rounded cursor-pointer overflow-hidden select-none"
         >
           {/* Simulated DAW / NLE Audio Waveform Track */}
@@ -295,9 +323,10 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
             preserveAspectRatio="none"
             className="absolute inset-0 w-full h-full pointer-events-none opacity-40"
           >
-            {getAudioWaveformBars().map((bar, idx) => (
+            <title>Audio waveform track</title>
+            {getAudioWaveformBars().map((bar) => (
               <line
-                key={idx}
+                key={`wf-${bar.x.toFixed(1)}`}
                 x1={bar.x}
                 y1={48 - bar.height}
                 x2={bar.x}
@@ -315,6 +344,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
             preserveAspectRatio="none"
             className="absolute inset-0 w-full h-full pointer-events-none opacity-60"
           >
+            <title>Viewer retention heatmap curve</title>
             <polyline
               fill="none"
               stroke="#94A3B8"
@@ -340,9 +370,9 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
 
           {/* Audio Spikes (Red Markers) */}
           {durationSec > 0 &&
-            audioSpikes.map((sp, idx) => (
+            audioSpikes.map((sp) => (
               <div
-                key={`a-${idx}`}
+                key={`a-${sp.timestamp_sec}-${sp.spike_type}`}
                 className="absolute top-0 bottom-0 w-[2px] bg-tally-red/70 pointer-events-none"
                 style={{ left: `${(sp.timestamp_sec / durationSec) * 100}%` }}
                 title={`Audio spike: ${sp.spike_type} at ${formatSec(sp.timestamp_sec)}`}
@@ -394,6 +424,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
           </div>
           <div className="flex items-center gap-1">
             <button
+              type="button"
               onClick={() => nudgeTrim("start", -0.1)}
               className="px-2.5 py-1 bg-studio-800 hover:bg-studio-750 text-studio-200 rounded-md text-xs font-mono border border-studio-700 transition-all btn-tactile shadow-sm"
               title="Step backward 0.1s"
@@ -401,6 +432,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
               -0.1s
             </button>
             <button
+              type="button"
               onClick={() => nudgeTrim("start", +0.1)}
               className="px-2.5 py-1 bg-studio-800 hover:bg-studio-750 text-studio-200 rounded-md text-xs font-mono border border-studio-700 transition-all btn-tactile shadow-sm"
               title="Step forward 0.1s"
@@ -420,6 +452,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
           </div>
           <div className="flex items-center gap-1">
             <button
+              type="button"
               onClick={() => nudgeTrim("end", -0.1)}
               className="px-2.5 py-1 bg-studio-800 hover:bg-studio-750 text-studio-200 rounded-md text-xs font-mono border border-studio-700 transition-all btn-tactile shadow-sm"
               title="Step backward 0.1s"
@@ -427,6 +460,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
               -0.1s
             </button>
             <button
+              type="button"
               onClick={() => nudgeTrim("end", +0.1)}
               className="px-2.5 py-1 bg-studio-800 hover:bg-studio-750 text-studio-200 rounded-md text-xs font-mono border border-studio-700 transition-all btn-tactile shadow-sm"
               title="Step forward 0.1s"

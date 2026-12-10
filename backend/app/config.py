@@ -410,6 +410,36 @@ class ViceClipSettings(BaseSettings):
     def workspace_path(self) -> Path:
         return Path(self.workspace_dir).resolve()
 
+    @property
+    def models_dir(self) -> Path:
+        """Git-ignored local model weights directory (Kokoro ONNX, WhisperX cache, etc.)."""
+        import os
+
+        override = (os.environ.get("VICECLIP_MODELS_DIR") or "").strip()
+        if override:
+            return Path(override).expanduser().resolve()
+        return (Path(__file__).resolve().parents[2] / "models").resolve()
+
+    @property
+    def kokoro_model_path(self) -> Path:
+        """Path to local Kokoro-82M ONNX model weights."""
+        import os
+
+        override = (os.environ.get("VICECLIP_KOKORO_MODEL_PATH") or "").strip()
+        if override:
+            return Path(override).expanduser().resolve()
+        return self.models_dir / "kokoro-v1.0.onnx"
+
+    @property
+    def kokoro_voices_path(self) -> Path:
+        """Path to local Kokoro voice embeddings bundle."""
+        import os
+
+        override = (os.environ.get("VICECLIP_KOKORO_VOICES_PATH") or "").strip()
+        if override:
+            return Path(override).expanduser().resolve()
+        return self.models_dir / "voices-v1.0.bin"
+
     # ── FFmpeg path helpers ──────────────────────────────────────────────────
 
     def ffmpeg_safe_path(self, path: str | Path) -> str:

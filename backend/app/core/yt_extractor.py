@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
@@ -366,19 +365,15 @@ async def extract_video(
     # ── Phase 2: Fast local FFmpeg audio extract (avoids 2nd network download) ─
 
     def _extract_local_audio() -> bool:
+        from app.core.proc_utils import run_subprocess_safe
+
         cmd_copy = [
             settings.ffmpeg_path, "-y", "-loglevel", "error",
             "-i", str(Path(actual_video).resolve()),
             "-vn", "-c:a", "copy",
             audio_path,
         ]
-        res = subprocess.run(
-            cmd_copy,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            creationflags=_WIN_CREATE_NO_WINDOW,
-        )
+        res = run_subprocess_safe(cmd_copy, timeout=60)
         if res.returncode == 0 and os.path.isfile(audio_path) and os.path.getsize(audio_path) > 0:
             return True
 
@@ -388,13 +383,7 @@ async def extract_video(
             "-vn", "-c:a", "aac", "-b:a", "192k",
             audio_path,
         ]
-        res_fb = subprocess.run(
-            cmd_aac,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            creationflags=_WIN_CREATE_NO_WINDOW,
-        )
+        res_fb = run_subprocess_safe(cmd_aac, timeout=120)
         return res_fb.returncode == 0 and os.path.isfile(audio_path) and os.path.getsize(audio_path) > 0
 
     if not os.path.isfile(audio_path) and os.path.isfile(actual_video):

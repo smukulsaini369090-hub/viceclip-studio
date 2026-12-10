@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Query
 
 from app.core.yt_extractor import normalize_video_id
 from app.db.database import job_delete, job_enqueue, job_list_all

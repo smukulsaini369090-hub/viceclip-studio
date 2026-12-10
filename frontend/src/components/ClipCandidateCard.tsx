@@ -1,9 +1,9 @@
 "use client";
 
-import React from "react";
-import { Play, CheckCircle, Loader2, FileText, Eye, Download } from "lucide-react";
-import { ClipCandidate } from "@/types";
+import { CheckCircle, Download, Eye, FileText, Loader2, Play } from "lucide-react";
+import type React from "react";
 import { getClipMediaUrls } from "@/lib/api";
+import type { ClipCandidate } from "@/types";
 
 interface ClipCandidateCardProps {
   clip: ClipCandidate;
@@ -57,13 +57,17 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
 
   return (
     <div
-      onClick={onSelect}
-      className={`p-4 rounded-xl border transition-all duration-150 cursor-pointer flex flex-col gap-3 group hover:-translate-y-0.5 ${
+      className={`p-4 rounded-xl border transition-all duration-150 flex flex-col gap-3 group hover:-translate-y-0.5 ${
         isActive
           ? "bg-studio-850 border-tally-amber shadow-studio-card ring-1 ring-tally-amber/30"
           : "bg-studio-900 border-studio-700/60 hover:border-studio-600 hover:bg-studio-850/80 shadow-studio-card"
       }`}
     >
+      <button
+        type="button"
+        onClick={onSelect}
+        className="w-full text-left flex flex-col gap-3 cursor-pointer"
+      >
       {/* Card Header */}
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -151,6 +155,7 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
           </div>
         </div>
       </div>
+      </button>
 
       {/* Action Footer */}
       <div className="pt-2.5 border-t border-studio-800 space-y-2">

@@ -197,16 +197,21 @@ async def cache_upsert_video(video_id: str, data: dict) -> None:
         else:
             values.append(data.get(col, ""))
 
-    placeholders = ", ".join(["?"] * len(columns))
-    col_names = ", ".join(columns)
-    update_set = ", ".join(
-        f"{c} = excluded.{c}" for c in columns if c != "video_id"
-    )
-    update_set += ", updated_at = datetime('now')"
-
     sql = (
-        f"INSERT INTO video_cache ({col_names}) VALUES ({placeholders}) "
-        f"ON CONFLICT(video_id) DO UPDATE SET {update_set}"
+        "INSERT INTO video_cache ("
+        "video_id, url, title, channel, duration_sec, thumbnail_url, "
+        "transcript_json, heatmap_json, comments_json, "
+        "audio_spikes_json, visual_spikes_json, "
+        "download_path, audio_path"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(video_id) DO UPDATE SET "
+        "url = excluded.url, title = excluded.title, channel = excluded.channel, "
+        "duration_sec = excluded.duration_sec, thumbnail_url = excluded.thumbnail_url, "
+        "transcript_json = excluded.transcript_json, heatmap_json = excluded.heatmap_json, "
+        "comments_json = excluded.comments_json, audio_spikes_json = excluded.audio_spikes_json, "
+        "visual_spikes_json = excluded.visual_spikes_json, "
+        "download_path = excluded.download_path, audio_path = excluded.audio_path, "
+        "updated_at = datetime('now')"
     )
     await db.execute(sql, values)
     await db.commit()
@@ -455,21 +460,22 @@ async def vault_list_all(limit: int = 100) -> list[dict]:
 async def vault_update_entry(entry_id: int, data: dict) -> None:
     """Partial update of a retention vault entry."""
     db = await get_db()
-    allowed = [
-        "views_48h", "avd_pct", "viewed_pct", "swiped_pct",
-        "hook_formula", "clip_pattern", "notes",
-    ]
-    fields: list[str] = []
-    values: list[object] = []
-    for key in allowed:
+    column_queries: dict[str, str] = {
+        "views_48h": "UPDATE retention_vault SET views_48h = ? WHERE id = ?",
+        "avd_pct": "UPDATE retention_vault SET avd_pct = ? WHERE id = ?",
+        "viewed_pct": "UPDATE retention_vault SET viewed_pct = ? WHERE id = ?",
+        "swiped_pct": "UPDATE retention_vault SET swiped_pct = ? WHERE id = ?",
+        "hook_formula": "UPDATE retention_vault SET hook_formula = ? WHERE id = ?",
+        "clip_pattern": "UPDATE retention_vault SET clip_pattern = ? WHERE id = ?",
+        "notes": "UPDATE retention_vault SET notes = ? WHERE id = ?",
+    }
+    updated = False
+    for key, query in column_queries.items():
         if key in data:
-            fields.append(f"{key} = ?")
-            values.append(data[key])
-    if not fields:
+            await db.execute(query, (data[key], entry_id))
+            updated = True
+    if not updated:
         return
-    values.append(entry_id)
-    sql = f"UPDATE retention_vault SET {', '.join(fields)} WHERE id = ?"
-    await db.execute(sql, values)
     await db.commit()
 
 
@@ -522,17 +528,24 @@ async def job_update_status(
     """Update a job's processing status and progress fields."""
     db = await get_db()
 
-    extra_sql = ""
     if status == "processing" and not stage:
-        extra_sql = ", started_at = datetime('now')"
+        await db.execute(
+            "UPDATE job_queue SET status=?, current_stage=?, progress_pct=?, "
+            "error_message=?, started_at = datetime('now') WHERE id=?",
+            (status, stage, progress, error, job_id),
+        )
     elif status in ("completed", "failed"):
-        extra_sql = ", completed_at = datetime('now')"
-
-    await db.execute(
-        f"UPDATE job_queue SET status=?, current_stage=?, progress_pct=?, "
-        f"error_message=?{extra_sql} WHERE id=?",
-        (status, stage, progress, error, job_id),
-    )
+        await db.execute(
+            "UPDATE job_queue SET status=?, current_stage=?, progress_pct=?, "
+            "error_message=?, completed_at = datetime('now') WHERE id=?",
+            (status, stage, progress, error, job_id),
+        )
+    else:
+        await db.execute(
+            "UPDATE job_queue SET status=?, current_stage=?, progress_pct=?, "
+            "error_message=? WHERE id=?",
+            (status, stage, progress, error, job_id),
+        )
     await db.commit()
 
 

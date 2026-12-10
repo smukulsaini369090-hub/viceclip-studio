@@ -17,7 +17,6 @@ Run once during setup:
 from __future__ import annotations
 
 import math
-import os
 import random
 import struct
 import sys

@@ -1,29 +1,30 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
 import {
-  Play,
-  Copy,
+  Activity,
+  AlertCircle,
   Check,
   Code,
-  Shield,
-  Mic,
-  ZoomIn,
-  Scissors,
-  Split,
-  Sparkles,
-  Loader2,
-  AlertCircle,
+  Copy,
   Languages,
-  Wand2,
-  ScanFace,
-  Volume2,
-  Repeat,
-  Activity,
+  Loader2,
+  Mic,
   Music,
+  Play,
+  Repeat,
+  ScanFace,
+  Scissors,
+  Shield,
+  Sparkles,
+  Split,
+  Volume2,
+  Wand2,
+  ZoomIn,
 } from "lucide-react";
-import { RenderSettings } from "@/types";
+import type React from "react";
+import { useEffect, useState } from "react";
 import { parseManualGemini } from "@/lib/api";
+import type { RenderSettings } from "@/types";
 
 interface StudioWorkspaceProps {
   url: string;
@@ -112,6 +113,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
           />
         </div>
         <button
+          type="button"
           onClick={onAnalyze}
           disabled={isAnalyzing || !url.trim()}
           className="px-5 py-2.5 bg-studio-100 hover:bg-white disabled:opacity-40 text-studio-950 font-medium text-xs rounded-lg transition-colors flex items-center justify-center gap-2 shadow-studio-raised disabled:shadow-none whitespace-nowrap"
@@ -264,6 +266,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
         {/* Demucs */}
         <button
+          type="button"
           onClick={() => toggleSetting("enable_demucs")}
           className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
             settings.enable_demucs
@@ -279,6 +282,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
         {/* Commentary */}
         <button
+          type="button"
           onClick={() => toggleSetting("enable_commentary")}
           className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
             settings.enable_commentary
@@ -294,6 +298,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
         {/* Easter Egg Zoom */}
         <button
+          type="button"
           onClick={() => toggleSetting("enable_easter_egg_zoom")}
           className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
             settings.enable_easter_egg_zoom
@@ -309,6 +314,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
         {/* Dead Air Cut */}
         <button
+          type="button"
           onClick={() => toggleSetting("enable_dead_air_cut")}
           className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
             settings.enable_dead_air_cut
@@ -324,6 +330,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
         {/* Dual Hook */}
         <button
+          type="button"
           onClick={() => toggleSetting("enable_dual_hook")}
           className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
             settings.enable_dual_hook
@@ -335,6 +342,54 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
           <span className={`w-1.5 h-1.5 rounded-full ${settings.enable_dual_hook ? "bg-tally-amber" : "bg-transparent"}`} />
           <Split className="w-3 h-3 text-studio-400" />
           <span>Dual-Hook A/B</span>
+        </button>
+
+        {/* PySceneDetect Shot-Cut Snap */}
+        <button
+          type="button"
+          onClick={() => toggleSetting("enable_scene_detect")}
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
+            settings.enable_scene_detect ?? true
+              ? "bg-studio-700 border-studio-400 text-studio-100"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-300"
+          }`}
+          title="CPU PySceneDetect AdaptiveDetector snaps clip bounds cleanly onto camera shot cuts (0 VRAM)"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${(settings.enable_scene_detect ?? true) ? "bg-tally-amber" : "bg-transparent"}`} />
+          <Scissors className="w-3 h-3 text-studio-400" />
+          <span>Scene-Cut Snap</span>
+        </button>
+
+        {/* Offline Kokoro-ONNX TTS */}
+        <button
+          type="button"
+          onClick={() => toggleSetting("enable_kokoro_tts")}
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
+            settings.enable_kokoro_tts ?? true
+              ? "bg-studio-700 border-studio-400 text-studio-100"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-300"
+          }`}
+          title="Local offline Kokoro-ONNX TTS primary engine (<0.5 GB RAM, ₹0) with edge-tts fallback"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${(settings.enable_kokoro_tts ?? true) ? "bg-tally-amber" : "bg-transparent"}`} />
+          <Mic className="w-3 h-3 text-studio-400" />
+          <span>Kokoro Local TTS</span>
+        </button>
+
+        {/* Opt-in WhisperX Forced Word Alignment */}
+        <button
+          type="button"
+          onClick={() => toggleSetting("enable_whisperx")}
+          className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
+            settings.enable_whisperx
+              ? "bg-studio-700 border-studio-400 text-studio-100"
+              : "bg-studio-950 border-studio-600 text-studio-400 hover:border-studio-500 hover:text-studio-300"
+          }`}
+          title="Opt-in sequential WhisperX Wav2Vec2 word alignment for frame-accurate karaoke captions (unloaded strictly after Whisper)"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${settings.enable_whisperx ? "bg-tally-amber" : "bg-transparent"}`} />
+          <Activity className="w-3 h-3 text-studio-400" />
+          <span>WhisperX Align</span>
         </button>
 
         {/* Caption Language Quick Switcher */}
@@ -358,6 +413,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
         {/* Manual Web Mode Toggle */}
         <button
+          type="button"
           onClick={() => toggleSetting("manual_gemini_mode")}
           className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-all flex items-center gap-1.5 ${
             settings.manual_gemini_mode
@@ -373,6 +429,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         {/* Open Manual Modal Button if prompt is ready */}
         {manualPrompt && (
           <button
+            type="button"
             onClick={() => setShowManualModal(true)}
             className="ml-auto px-3 py-1.5 rounded-md bg-studio-700 hover:bg-studio-650 border border-tally-amber/40 text-tally-amber hover:text-white text-xs font-mono tracking-tight transition-all flex items-center gap-1.5 btn-tactile shadow-studio-card"
           >
@@ -386,15 +443,17 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
       {showManualModal && (
         <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowManualModal(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Manual Gemini web ingest"
         >
-          <div
-            className="bg-studio-900 border border-studio-700/80 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <button
+            type="button"
+            aria-label="Close manual Gemini web ingest overlay"
+            onClick={() => setShowManualModal(false)}
+            className="fixed inset-0 bg-transparent cursor-default"
+          />
+          <div className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl">
             <div className="flex items-center justify-between pb-3 border-b border-studio-800">
               <div>
                 <h3 className="font-medium text-studio-100 text-sm tracking-tight flex items-center gap-2">
@@ -404,6 +463,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 <p className="text-xs text-studio-400 mt-0.5">Zero-cost unlimited fallback mode</p>
               </div>
               <button
+                type="button"
                 onClick={() => setShowManualModal(false)}
                 className="text-studio-400 hover:text-white text-xs font-mono"
               >
@@ -419,6 +479,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                     Step 1: Copy compiled prompt
                   </span>
                   <button
+                    type="button"
                     onClick={handleCopyPrompt}
                     className="px-3 py-1 bg-studio-800 hover:bg-studio-750 border border-studio-700 text-studio-200 rounded text-xs font-mono flex items-center gap-1.5 btn-tactile transition-colors"
                   >
@@ -457,12 +518,14 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
             <div className="pt-3 border-t border-studio-800 flex justify-end gap-2">
               <button
+                type="button"
                 onClick={() => setShowManualModal(false)}
                 className="px-4 py-2 rounded-lg bg-studio-800 hover:bg-studio-750 border border-studio-700 text-xs font-mono text-studio-300 hover:text-white btn-tactile transition-colors"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleIngestJson}
                 disabled={isParsing || !pastedJson.trim()}
                 className="px-5 py-2 bg-studio-100 hover:bg-white text-studio-950 font-medium text-xs font-mono rounded-lg hover:opacity-90 disabled:opacity-40 transition-all flex items-center gap-1.5 btn-tactile shadow-studio-raised"

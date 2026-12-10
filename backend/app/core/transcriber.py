@@ -12,7 +12,6 @@ Word-level transcription via ``faster-whisper`` on CUDA (``int8_float16``).
 
 from __future__ import annotations
 
-import gc
 import logging
 import unicodedata
 from pathlib import Path
@@ -25,6 +24,149 @@ from app.db.models import TranscriptSegment
 logger = logging.getLogger("viceclip.transcriber")
 
 
+def _group_segments_for_whisperx(
+    segments: list[TranscriptSegment],
+    max_words_per_block: int = 16,
+    max_gap_sec: float = 0.85,
+) -> list[dict[str, object]]:
+    """Group word-level TranscriptSegments into phrase utterances for WhisperX Wav2Vec2 alignment."""
+    if not segments:
+        return []
+    blocks: list[dict[str, object]] = []
+    cur_words: list[str] = []
+    cur_start = float(segments[0].start)
+    cur_end = float(segments[0].end)
+
+    for seg in segments:
+        word = (seg.text or "").strip()
+        if not word:
+            continue
+        gap = float(seg.start) - cur_end
+        if cur_words and (len(cur_words) >= max_words_per_block or gap > max_gap_sec):
+            blocks.append({"text": " ".join(cur_words), "start": cur_start, "end": max(cur_end, cur_start + 0.05)})
+            cur_words = [word]
+            cur_start = float(seg.start)
+            cur_end = float(seg.end)
+        else:
+            if not cur_words:
+                cur_start = float(seg.start)
+            cur_words.append(word)
+            cur_end = max(cur_end, float(seg.end))
+
+    if cur_words:
+        blocks.append({"text": " ".join(cur_words), "start": cur_start, "end": max(cur_end, cur_start + 0.05)})
+    return blocks
+
+
+def _run_whisperx_align_sync(
+    audio_path: str | Path,
+    segments: list[TranscriptSegment],
+    language_code: str = "en",
+    device: str = "cuda",
+) -> list[TranscriptSegment]:
+    """
+    Run opt-in WhisperX Wav2Vec2 forced word-level alignment (zero pyannote/HF token).
+    Guarantees immediate VRAM unload and deterministic CPU fallback on CUDA OOM.
+    """
+    from app.core.vram_manager import flush_gpu_memory, is_cuda_oom_error
+
+    if not segments:
+        return segments
+
+    try:
+        import whisperx
+    except ImportError:
+        logger.debug("whisperx not installed; keeping faster-whisper word timings")
+        return segments
+
+    utterances = _group_segments_for_whisperx(segments)
+    if not utterances:
+        return segments
+
+    power_lookup = {
+        (s.text or "").strip().lower(): s.is_power for s in segments if s.is_power
+    }
+    lang = (language_code or "en").split("-")[0].strip().lower() or "en"
+    run_device = device
+
+    for attempt_device in ([run_device, "cpu"] if run_device != "cpu" else ["cpu"]):
+        model_a = None
+        metadata = None
+        try:
+            audio = whisperx.load_audio(str(audio_path))
+            model_a, metadata = whisperx.load_align_model(
+                language_code=lang,
+                device=attempt_device,
+            )
+            aligned = whisperx.align(
+                utterances,
+                model_a,
+                metadata,
+                audio,
+                attempt_device,
+                return_char_alignments=False,
+            )
+            out: list[TranscriptSegment] = []
+            aligned_segments = aligned.get("segments") or []
+            for seg_dict in aligned_segments:
+                seg_start = float(seg_dict.get("start", 0.0))
+                seg_end = float(seg_dict.get("end", seg_start + 0.1))
+                words = seg_dict.get("words") or []
+                if not words:
+                    continue
+                n_words = len(words)
+                seg_span = max(0.05, seg_end - seg_start)
+                prev_end = seg_start
+                for idx, w in enumerate(words):
+                    word_txt = str(w.get("word") or "").strip()
+                    if not word_txt:
+                        continue
+                    w_start = w.get("start")
+                    w_end = w.get("end")
+                    if w_start is None or w_end is None:
+                        est_start = prev_end
+                        est_end = seg_start + seg_span * ((idx + 1) / n_words)
+                        w_start = est_start
+                        w_end = max(est_start + 0.04, est_end)
+                    w_start_f = round(max(0.0, float(w_start)), 3)
+                    w_end_f = round(max(w_start_f + 0.02, float(w_end)), 3)
+                    prev_end = w_end_f
+                    raw_score = w.get("score")
+                    conf = round(max(0.0, min(1.0, float(raw_score))), 3) if raw_score is not None else 0.85
+                    out.append(
+                        TranscriptSegment(
+                            text=word_txt,
+                            start=w_start_f,
+                            end=w_end_f,
+                            confidence=conf,
+                            is_power=power_lookup.get(word_txt.lower(), False),
+                        )
+                    )
+            if out:
+                logger.info(
+                    "WhisperX aligned %d words on %s (lang=%s)",
+                    len(out),
+                    attempt_device,
+                    lang,
+                )
+                return out
+            return segments
+        except Exception as exc:
+            if attempt_device != "cpu" and is_cuda_oom_error(exc):
+                logger.warning("WhisperX alignment CUDA OOM on %s; retrying on CPU", attempt_device)
+                continue
+            logger.warning("WhisperX alignment skipped (%s); keeping faster-whisper timings", exc)
+            return segments
+        finally:
+            if model_a is not None:
+                del model_a
+            if metadata is not None:
+                del metadata
+            flush_gpu_memory()
+
+    return segments
+
+
 async def transcribe_audio(
     audio_path: str | Path,
     *,
@@ -32,6 +174,7 @@ async def transcribe_audio(
     compute_type: Optional[str] = None,
     language: Optional[str] = None,
     task: str = "transcribe",
+    use_whisperx: bool = False,
 ) -> list[TranscriptSegment]:
     """
     Transcribe an audio file and return word-level segments.
@@ -73,18 +216,49 @@ async def transcribe_audio(
 
     segments_out: list[TranscriptSegment] = []
 
+    from app.core.vram_manager import flush_gpu_memory, is_cuda_oom_error
+
     async with mgr.acquire_gpu(GPUStage.WHISPER):
         loop = asyncio.get_running_loop()
-        segments_out = await loop.run_in_executor(
-            None,
-            _run_whisper_sync,
-            audio_path,
-            model_size,
-            compute_type,
-            device,
-            language,
-            task,
-        )
+        try:
+            segments_out = await loop.run_in_executor(
+                None,
+                _run_whisper_sync,
+                audio_path,
+                model_size,
+                compute_type,
+                device,
+                language,
+                task,
+            )
+        except Exception as exc:
+            if device != "cpu" and is_cuda_oom_error(exc):
+                logger.warning("Whisper CUDA OOM; flushing VRAM and retrying on CPU int8")
+                flush_gpu_memory()
+                segments_out = await loop.run_in_executor(
+                    None,
+                    _run_whisper_sync,
+                    audio_path,
+                    model_size,
+                    "int8",
+                    "cpu",
+                    language,
+                    task,
+                )
+            else:
+                raise
+
+    if use_whisperx and segments_out:
+        async with mgr.acquire_gpu(GPUStage.WHISPERX):
+            loop = asyncio.get_running_loop()
+            segments_out = await loop.run_in_executor(
+                None,
+                _run_whisperx_align_sync,
+                audio_path,
+                segments_out,
+                language or "en",
+                device,
+            )
 
     logger.info("Transcription complete: %d word segments", len(segments_out))
     return segments_out

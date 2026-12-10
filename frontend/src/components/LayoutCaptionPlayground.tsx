@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
-import { Layout, Type, Shield, Heart, MessageCircle, Share2, Languages, Zap } from "lucide-react";
-import { ClipCandidate, CropOverride } from "@/types";
+import { Heart, Languages, Layout, MessageCircle, Share2, Shield, Type, Zap } from "lucide-react";
+import type React from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ClipCandidate, CropOverride } from "@/types";
 
 interface LayoutCaptionPlaygroundProps {
   activeClip: ClipCandidate | null;
@@ -35,7 +36,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
   onChangeLayoutMode,
   onUpdateCrop,
 }) => {
-  const [localLayoutMode, setLocalLayoutMode] = useState<"auto" | "split" | "pure_916" | "blurred">("split");
+  const [localLayoutMode, setLocalLayoutMode] = useState<"auto" | "split" | "pure_916" | "blurred">("auto");
   const layoutMode = controlledLayoutMode ?? localLayoutMode;
   const setLayoutMode = (mode: "auto" | "split" | "pure_916" | "blurred") => {
     setLocalLayoutMode(mode);
@@ -64,6 +65,8 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
         }
       }
     });
+    void videoSrc;
+    void layoutMode;
   }, [seekTimeSec, videoSrc, layoutMode]);
 
   // Kinetic caption preview cycle (1-word slam vs 3-word opus pop with [POWER] tilt)
@@ -113,6 +116,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
         {/* Layout Mode Selector */}
         <div className="flex flex-wrap items-center gap-1 bg-studio-950 border border-studio-800 p-1 rounded-lg text-[11px] font-mono shadow-sm self-start xl:self-auto">
           <button
+            type="button"
             onClick={() => setLayoutMode("auto")}
             className={`px-2 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
               layoutMode === "auto" ? "bg-studio-800 text-tally-amber font-medium shadow-studio-card" : "text-studio-400 hover:text-white"
@@ -121,6 +125,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
             Auto
           </button>
           <button
+            type="button"
             onClick={() => setLayoutMode("split")}
             className={`px-2 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
               layoutMode === "split" ? "bg-studio-800 text-tally-amber font-medium shadow-studio-card" : "text-studio-400 hover:text-white"
@@ -129,6 +134,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
             Split (35/65)
           </button>
           <button
+            type="button"
             onClick={() => setLayoutMode("pure_916")}
             className={`px-2 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
               layoutMode === "pure_916" ? "bg-studio-800 text-tally-amber font-medium shadow-studio-card" : "text-studio-400 hover:text-white"
@@ -137,6 +143,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
             Pure 9:16
           </button>
           <button
+            type="button"
             onClick={() => setLayoutMode("blurred")}
             className={`px-2 py-1 rounded-md transition-all btn-tactile whitespace-nowrap ${
               layoutMode === "blurred" ? "bg-studio-800 text-tally-amber font-medium shadow-studio-card" : "text-studio-400 hover:text-white"
@@ -454,6 +461,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
                 ] as const
               ).map((plat) => (
                 <button
+                  type="button"
                   key={plat.id}
                   onClick={() => setSafeZonePlatform(plat.id)}
                   className={`py-1.5 px-1.5 rounded-md text-[11px] font-mono border transition-all text-center btn-tactile whitespace-nowrap ${
@@ -558,6 +566,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
             </div>
             <div className="grid grid-cols-3 gap-1.5">
               <button
+                type="button"
                 onClick={() => onChangeTheme("vice_city_neon")}
                 className={`py-2 px-1.5 rounded-md text-[11px] font-mono border transition-all text-center btn-tactile whitespace-nowrap ${
                   captionTheme === "vice_city_neon"
@@ -568,6 +577,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
                 Vice Neon
               </button>
               <button
+                type="button"
                 onClick={() => onChangeTheme("rockstar_bold")}
                 className={`py-2 px-1.5 rounded-md text-[11px] font-mono border transition-all text-center btn-tactile whitespace-nowrap ${
                   captionTheme === "rockstar_bold"
@@ -578,6 +588,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
                 Rockstar Bold
               </button>
               <button
+                type="button"
                 onClick={() => onChangeTheme("clean_minimal")}
                 className={`py-2 px-1.5 rounded-md text-[11px] font-mono border transition-all text-center btn-tactile whitespace-nowrap ${
                   captionTheme === "clean_minimal"
@@ -599,6 +610,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
               </span>
               <div className="flex gap-1.5">
                 <button
+                  type="button"
                   onClick={() => setBannerVariant("A")}
                   className={`px-2 py-0.5 rounded-md text-[10px] font-mono transition-all btn-tactile whitespace-nowrap ${
                     bannerVariant === "A"
@@ -609,6 +621,7 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
                   Variant A
                 </button>
                 <button
+                  type="button"
                   onClick={() => setBannerVariant("B")}
                   className={`px-2 py-0.5 rounded-md text-[10px] font-mono transition-all btn-tactile whitespace-nowrap ${
                     bannerVariant === "B"

@@ -44,14 +44,10 @@ class RenderOutput:
 
 
 def _run_cmd(cmd: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
-    """Run subprocess silently on Windows."""
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        creationflags=_WIN_CREATE_NO_WINDOW,
-    )
+    """Run subprocess silently on Windows with process-tree cleanup."""
+    from app.core.proc_utils import run_subprocess_safe
+
+    return run_subprocess_safe(cmd, timeout=timeout)
 
 
 def extract_cover_thumbnail_sync(
@@ -411,14 +407,21 @@ def render_dual_hook_single_pass_sync(
         if stale.exists():
             stale.unlink()
 
+    from app.core.vram_manager import is_cuda_oom_error
+
     logger.warning(
         "Single-pass Dual-Hook encode fell back (%d): %s — using sequential export",
         res.returncode, res.stderr,
     )
+    seq_encoder = (
+        "libx264"
+        if (encoder_name == "h264_nvenc" and (is_cuda_oom_error(RuntimeError(res.stderr)) or "nvenc" in res.stderr.lower()))
+        else encoder_name
+    )
     path_a, actual_enc = render_short_sync(
         input_video_path, input_audio_path, ass_a_path, output_a_mp4_path,
         framing_filter_str, relative_start_sec, clip_duration_sec,
-        encoder_name, target_fps, post_fx_filter_str, enable_retention_bar, enable_loop_bridge,
+        seq_encoder, target_fps, post_fx_filter_str, enable_retention_bar, enable_loop_bridge,
         keep_intervals, audio_start,
     )
     path_b, _ = render_short_sync(
@@ -517,7 +520,7 @@ def render_short_sync(
                 "-map", "1:a",
                 "-map_metadata", "-1",
                 "-af", audio_filter,
-                "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                 "-pix_fmt", "yuv420p", "-r", str(target_fps),
                 "-ac", "2", "-ar", "48000",
                 "-c:a", "aac", "-b:a", "192k",

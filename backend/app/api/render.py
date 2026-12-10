@@ -99,7 +99,7 @@ async def render_multiple_endpoint(req: RenderMultipleRequest) -> dict:
     }
 
 
-@router.get("/download/{video_id}/{filename}")
+@router.api_route("/download/{video_id}/{filename}", methods=["GET", "HEAD"])
 async def download_rendered_media(
     video_id: str,
     filename: str,

@@ -15,7 +15,6 @@ Hinglish transliterator so Devanagari glyphs never leak even completely offline.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
 from dataclasses import dataclass

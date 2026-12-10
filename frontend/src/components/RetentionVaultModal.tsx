@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { X, Sparkles, Plus, Trash2, Trophy, BarChart3, Loader2 } from "lucide-react";
-import { RetentionVaultEntry } from "@/types";
+import { BarChart3, Loader2, Plus, Sparkles, Trash2, Trophy, X } from "lucide-react";
+import type React from "react";
+import { useCallback, useEffect, useState } from "react";
 import { deleteVaultEntry, getVaultWinners, listVaultEntries, logVaultEntry } from "@/lib/api";
+import type { RetentionVaultEntry } from "@/types";
 
 interface RetentionVaultModalProps {
   isOpen: boolean;
@@ -26,7 +27,7 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
   const [hookFormula, setHookFormula] = useState("");
   const [clipPattern, setClipPattern] = useState("");
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setIsLoading(true);
     try {
       const [resAll, resWinners] = await Promise.all([
@@ -40,13 +41,13 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
       fetchData();
     }
-  }, [isOpen]);
+  }, [isOpen, fetchData]);
 
   if (!isOpen) return null;
 
@@ -93,15 +94,17 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Retention vault"
     >
-      <div
-        className="bg-studio-900 border border-studio-700/80 rounded-lg max-w-4xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <button
+        type="button"
+        aria-label="Close retention vault overlay"
+        onClick={onClose}
+        className="fixed inset-0 bg-transparent cursor-default"
+      />
+      <div className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-lg max-w-4xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-studio-800">
           <div>
@@ -114,6 +117,7 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="text-studio-400 hover:text-white text-xs font-mono"
           >
@@ -135,9 +139,9 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {winners.map((w, idx) => (
+                {winners.map((w) => (
                   <div
-                    key={idx}
+                    key={`${w.clip_id || w.title_hook}-${w.avd_pct}-${w.views_48h}`}
                     className="p-3 bg-studio-950 border border-studio-800 rounded flex flex-col gap-1 text-xs font-mono"
                   >
                     <div className="flex items-center justify-between">
@@ -265,6 +269,7 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
                       <td className="p-2.5 text-studio-400">{entry.hook_formula || "—"}</td>
                       <td className="p-2.5 text-right">
                         <button
+                          type="button"
                           onClick={() => entry.id && handleDelete(entry.id)}
                           className="p-1 text-studio-500 hover:text-tally-red transition-colors"
                         >

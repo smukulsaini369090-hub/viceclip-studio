@@ -5,7 +5,6 @@ Verifies SQLite candidate hydration, Pydantic validation rules, and
 FFmpeg filter compilation without mutating the workspace production DB.
 """
 
-import json
 import sys
 import tempfile
 import unittest

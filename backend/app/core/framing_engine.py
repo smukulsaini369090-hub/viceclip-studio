@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Optional
 
 import cv2
@@ -63,6 +62,51 @@ class FramingLayout:
     safe_max_x: float = 1.0
 
 
+def _select_persistent_facecam_cluster(
+    per_frame_boxes: list[list[BoundingBox]],
+    sample_count: int,
+    max_shift: float = 0.08,
+) -> Optional[BoundingBox]:
+    """
+    Identify a true persistent corner webcam overlay across sampled frames by selecting
+    the largest spatially invariant cluster (`|dx|, |dy| <= max_shift`).
+    Rejects non-webcam videos (e.g. trailers/movies) where character faces move around.
+    """
+    all_boxes = [b for fb in per_frame_boxes for b in fb]
+    if not all_boxes:
+        return None
+
+    best_cluster: list[BoundingBox] = []
+    for anchor in all_boxes:
+        cluster: list[BoundingBox] = []
+        for frame_boxes in per_frame_boxes:
+            matches = [
+                b for b in frame_boxes
+                if abs(b.x - anchor.x) <= max_shift and abs(b.y - anchor.y) <= max_shift
+            ]
+            if matches:
+                # Pick closest box in that frame
+                matches.sort(key=lambda b: abs(b.x - anchor.x) + abs(b.y - anchor.y))
+                cluster.append(matches[0])
+        if len(cluster) > len(best_cluster):
+            best_cluster = cluster
+
+    min_frames = max(3, int(round(sample_count * 0.4)))
+    if len(best_cluster) < min_frames:
+        return None
+
+    avg_x = float(np.median([b.x for b in best_cluster]))
+    avg_y = float(np.median([b.y for b in best_cluster]))
+    avg_w = max(0.20, min(0.50, float(np.median([b.w for b in best_cluster]))))
+    avg_h = max(0.25, min(0.55, float(np.median([b.h for b in best_cluster]))))
+
+    logger.info(
+        "Persistent facecam detected: x=%.2f, y=%.2f, w=%.2f, h=%.2f (%d/%d clustered frames)",
+        avg_x, avg_y, avg_w, avg_h, len(best_cluster), len(per_frame_boxes),
+    )
+    return BoundingBox(x=avg_x, y=avg_y, w=avg_w, h=avg_h)
+
+
 def detect_facecam_sync(
     video_path: str,
     sample_count: int = 8,
@@ -83,7 +127,7 @@ def detect_facecam_sync(
         return None
 
     sample_indices = np.linspace(0, total_frames - 1, sample_count, dtype=int)
-    detected_boxes: list[BoundingBox] = []
+    per_frame_boxes: list[list[BoundingBox]] = []
 
     try:
         import mediapipe as mp
@@ -102,6 +146,7 @@ def detect_facecam_sync(
 
                     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                     results = detector.process(rgb)
+                    frame_hits: list[BoundingBox] = []
                     if results.detections:
                         for detection in results.detections:
                             box = detection.location_data.relative_bounding_box
@@ -111,10 +156,12 @@ def detect_facecam_sync(
                             y = max(0.0, box.ymin - pad_y)
                             w = min(1.0 - x, box.width + pad_x * 2)
                             h = min(1.0 - y, box.height + pad_y * 2)
-                            detected_boxes.append(BoundingBox(x=x, y=y, w=w, h=h))
+                            frame_hits.append(BoundingBox(x=x, y=y, w=w, h=h))
+                    per_frame_boxes.append(frame_hits)
         else:
             raise AttributeError("mediapipe has no solutions")
     except Exception:
+        per_frame_boxes = []
         try:
             cc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
             for idx in sample_indices:
@@ -126,6 +173,7 @@ def detect_facecam_sync(
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                 faces = cc.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=5, minSize=(60, 60))
                 ih, iw = frame.shape[:2]
+                frame_hits = []
                 for (fx, fy, fw, fh) in faces:
                     pad_x = fw * 0.4
                     pad_y = fh * 0.4
@@ -133,25 +181,18 @@ def detect_facecam_sync(
                     y = max(0.0, (fy - pad_y) / ih)
                     w = min(1.0 - x, (fw + pad_x * 2) / iw)
                     h = min(1.0 - y, (fh + pad_y * 2) / ih)
-                    detected_boxes.append(BoundingBox(x=x, y=y, w=w, h=h))
+                    frame_hits.append(BoundingBox(x=x, y=y, w=w, h=h))
+                per_frame_boxes.append(frame_hits)
         except Exception as exc:
             logger.warning("Face detection fallback error: %s", exc)
 
     cap.release()
 
-    if len(detected_boxes) >= (sample_count * 0.4):
-        avg_x = float(np.median([b.x for b in detected_boxes]))
-        avg_y = float(np.median([b.y for b in detected_boxes]))
-        avg_w = max(0.20, min(0.50, float(np.median([b.w for b in detected_boxes]))))
-        avg_h = max(0.25, min(0.55, float(np.median([b.h for b in detected_boxes]))))
+    cluster_box = _select_persistent_facecam_cluster(per_frame_boxes, sample_count=sample_count)
+    if cluster_box is not None:
+        return cluster_box
 
-        logger.info(
-            "Facecam detected: x=%.2f, y=%.2f, w=%.2f, h=%.2f across %d detections",
-            avg_x, avg_y, avg_w, avg_h, len(detected_boxes),
-        )
-        return BoundingBox(x=avg_x, y=avg_y, w=avg_w, h=avg_h)
-
-    logger.info("No consistent facecam detected — classified as Pure Gameplay / Cinematic")
+    logger.info("No persistent corner facecam detected — classified as Full-Frame Gameplay / Cinematic")
     return None
 
 
