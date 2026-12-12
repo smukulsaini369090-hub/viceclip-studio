@@ -13,13 +13,14 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { BatchQueueModal } from "@/components/BatchQueueModal";
 import { ClipCandidateCard } from "@/components/ClipCandidateCard";
 import { Header } from "@/components/Header";
 import { HeatmapTimeline } from "@/components/HeatmapTimeline";
 import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 import { LayoutCaptionPlayground } from "@/components/LayoutCaptionPlayground";
+import { OverviewLanding } from "@/components/OverviewLanding";
 import { RetentionVaultModal } from "@/components/RetentionVaultModal";
 import { SettingsModal } from "@/components/SettingsModal";
 import { ShortPreviewModal } from "@/components/ShortPreviewModal";
@@ -58,7 +59,9 @@ import {
 export default function StudioPage() {
   const { telemetry, isConnected } = useTelemetry();
 
-  // Hardware Status & Worker Onboarding
+  // Hardware Status, Landing Toggle & Worker Onboarding
+  const [viewMode, setViewMode] = useState<"overview" | "studio">("overview");
+  const hasAutoEnteredStudio = useRef(false);
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(true);
   const [showAdvancedConnect, setShowAdvancedConnect] = useState(false);
@@ -185,6 +188,22 @@ export default function StudioPage() {
     };
   }, [isConnected]);
 
+  // Enter Studio automatically on local single-port (8000), explicit ?view=studio/?worker=, or first live connect
+  useEffect(() => {
+    if (typeof window === "undefined" || hasAutoEnteredStudio.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (
+      window.location.port === "8000" ||
+      params.get("view") === "studio" ||
+      (params.get("worker") ?? "").trim() !== "" ||
+      isConnected ||
+      systemStatus !== null
+    ) {
+      hasAutoEnteredStudio.current = true;
+      setViewMode("studio");
+    }
+  }, [isConnected, systemStatus]);
+
   const handleQuickConnectWorker = async (targetUrl: string, targetToken?: string) => {
     const cleanUrl = targetUrl.trim() || DEFAULT_LOCAL_WORKER_URL;
     setIsConnectingWorker(true);
@@ -193,9 +212,12 @@ export default function StudioPage() {
       const st = await probeWorkerConnection(cleanUrl, targetToken);
       setWorkerConfig(cleanUrl, targetToken);
       setSystemStatus(st);
+      hasAutoEnteredStudio.current = true;
+      setViewMode("studio");
       setSuccessMessage(`Connected to ${st.worker_mode || "editing"} worker (${st.encoder})`);
-    } catch (err: any) {
-      setErrorMessage(err.message || "Could not reach worker endpoint.");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not reach worker endpoint.";
+      setErrorMessage(msg);
     } finally {
       setIsConnectingWorker(false);
     }
@@ -341,6 +363,8 @@ export default function StudioPage() {
         isBackendOnline={isConnected}
         vramUsedMb={telemetry.vram_used_mb}
         vramTotalMb={telemetry.vram_total_mb}
+        activeView={viewMode}
+        onToggleView={() => setViewMode((v) => (v === "overview" ? "studio" : "overview"))}
         onOpenSettings={() => openOverlay("settings")}
         onOpenBatchQueue={() => openOverlay("batch")}
         onOpenRetentionVault={() => openOverlay("vault")}
@@ -349,8 +373,25 @@ export default function StudioPage() {
         onWorkerNotice={(msg) => setSuccessMessage(msg)}
       />
 
-      {/* Main Studio Viewport */}
-      <main className="flex-1 max-w-[1600px] w-full mx-auto p-4 sm:p-6 space-y-6">
+      {viewMode === "overview" ? (
+        <main className="flex-1">
+          <OverviewLanding
+            isConnected={isConnected}
+            isConnectingWorker={isConnectingWorker}
+            initialCloudUrl={cloudUrlInput}
+            initialCloudToken={cloudTokenInput}
+            errorMessage={errorMessage}
+            onEnterWorkspace={() => {
+              hasAutoEnteredStudio.current = true;
+              setViewMode("studio");
+            }}
+            onQuickConnectWorker={handleQuickConnectWorker}
+          />
+        </main>
+      ) : (
+        <>
+          {/* Main Studio Viewport */}
+          <main className="flex-1 max-w-[1600px] w-full mx-auto p-4 sm:p-6 space-y-6">
         {/* Simplified 1-Click Onboarding Banner when no local/remote engine is reachable */}
         {!isConnected && !systemStatus && showOnboarding && (
           <div className="bg-studio-900 border border-tally-amber/40 rounded-xl p-4 sm:p-5 space-y-4 shadow-studio-card">
@@ -645,6 +686,8 @@ export default function StudioPage() {
 
       {/* Sticky Bottom Telemetry Strip */}
       <TelemetryBar telemetry={telemetry} />
+        </>
+      )}
 
       {/* Modals & Slide-out Drawers */}
       <SettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} />

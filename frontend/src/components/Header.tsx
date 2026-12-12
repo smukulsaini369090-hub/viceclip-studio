@@ -10,6 +10,8 @@ interface HeaderProps {
   isBackendOnline?: boolean;
   vramUsedMb: number;
   vramTotalMb: number;
+  activeView?: "overview" | "studio";
+  onToggleView?: () => void;
   onOpenSettings: () => void;
   onOpenBatchQueue: () => void;
   onOpenRetentionVault: () => void;
@@ -23,6 +25,8 @@ export const Header: React.FC<HeaderProps> = ({
   isBackendOnline = true,
   vramUsedMb,
   vramTotalMb,
+  activeView = "studio",
+  onToggleView,
   onOpenSettings,
   onOpenBatchQueue,
   onOpenRetentionVault,
@@ -105,7 +109,17 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Action Controls */}
-      <div className="flex items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto">
+      <div className="flex items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto flex-wrap">
+        {onToggleView && (
+          <button
+            type="button"
+            onClick={onToggleView}
+            className="px-2.5 py-1.5 rounded-lg bg-studio-800 hover:bg-studio-700 border border-tally-amber/40 text-tally-amber hover:text-amber-300 transition-all text-xs font-mono flex items-center gap-1.5 shadow-studio-card btn-tactile"
+            title={activeView === "overview" ? "Switch to Studio Workspace" : "View Product Overview & Downloads"}
+          >
+            <span>{activeView === "overview" ? "Open Studio" : "Overview & Download"}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={handleOpenExplorer}

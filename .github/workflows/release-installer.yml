@@ -47,6 +47,17 @@ jobs:
           if (-not (Test-Path (Join-Path $tmp "ViceClipStudio.exe"))) { throw "ViceClipStudio.exe missing after extract" }
           Write-Host "Setup EXE single-port extraction smoke test PASSED"
 
+      - name: Generate SHA256SUMS.txt
+        shell: powershell
+        run: |
+          $files = @("dist\ViceClip-Studio-Setup.exe", "dist\ViceClip-Studio-Portable.zip")
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Path $f -Leaf
+            "$hash  $name"
+          }
+          [System.IO.File]::WriteAllLines((Join-Path $PWD.Path "dist\SHA256SUMS.txt"), $lines, (New-Object System.Text.UTF8Encoding($false)))
+
       - name: Publish Release Assets on Tag
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -54,4 +65,5 @@ jobs:
           files: |
             dist/ViceClip-Studio-Setup.exe
             dist/ViceClip-Studio-Portable.zip
+            dist/SHA256SUMS.txt
           generate_release_notes: true

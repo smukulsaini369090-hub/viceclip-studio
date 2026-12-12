@@ -2,8 +2,12 @@ export const DEFAULT_LOCAL_WORKER_URL = "http://127.0.0.1:8000";
 export const WORKER_CHANGED_EVENT = "viceclip-worker-changed";
 export const WINDOWS_INSTALLER_URL =
   "https://github.com/smukulsaini369090-hub/viceclip-studio/releases/latest/download/ViceClip-Studio-Setup.exe";
+export const PORTABLE_ZIP_URL =
+  "https://github.com/smukulsaini369090-hub/viceclip-studio/releases/latest/download/ViceClip-Studio-Portable.zip";
+export const CHECKSUMS_URL =
+  "https://github.com/smukulsaini369090-hub/viceclip-studio/releases/latest/download/SHA256SUMS.txt";
 export const RELEASES_PAGE_URL =
-  "https://github.com/smukulsaini369090-hub/viceclip-studio/releases";
+  "https://github.com/smukulsaini369090-hub/viceclip-studio/releases/latest";
 
 const STORAGE_URL_KEY = "viceclip_worker_url";
 const STORAGE_TOKEN_KEY = "viceclip_worker_token";
