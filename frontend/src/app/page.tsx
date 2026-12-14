@@ -301,7 +301,7 @@ export default function StudioPage() {
 
   // Render Clip Action
   const handleRenderClip = async (clip: ClipCandidate) => {
-    if (!activeVideoId) return;
+    if (!activeVideoId || renderingClipId !== null) return;
     setRenderingClipId(clip.clip_id);
     setErrorMessage(null);
     try {

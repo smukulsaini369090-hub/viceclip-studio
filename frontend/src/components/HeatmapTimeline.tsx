@@ -362,7 +362,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
                 width: `${((trimEnd - trimStart) / durationSec) * 100}%`,
               }}
             >
-              <div className="absolute top-1 left-2 text-[10px] font-mono text-tally-amber font-medium">
+              <div className="absolute top-1 left-1 right-1 text-[10px] font-mono text-tally-amber font-medium whitespace-nowrap truncate">
                 Active range
               </div>
             </div>

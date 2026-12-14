@@ -215,18 +215,18 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
                       onLoadedMetadata={(e) => {
                         e.currentTarget.currentTime = seekTimeSec;
                       }}
-                      className="w-full h-full object-cover object-top"
+                      className="absolute inset-0 w-full h-full object-cover object-top"
                     />
                   ) : activeCoverUrl ? (
-                    <img src={activeCoverUrl} alt="Facecam frame" className="w-full h-full object-cover object-top" />
+                    <img src={activeCoverUrl} alt="Facecam frame" className="absolute inset-0 w-full h-full object-cover object-top" />
                   ) : null}
                   <div
-                    className={`relative z-10 text-[9.5px] font-mono text-studio-200 flex flex-col items-center leading-tight px-2 py-1 rounded ${
+                    className={`relative z-10 mx-auto max-w-[88%] text-center text-[9px] font-mono text-studio-200 flex flex-col items-center leading-tight px-2 py-1 rounded ${
                       hasLiveMedia ? "mb-1.5 bg-black/60 backdrop-blur-[1px]" : "pb-2"
                     }`}
                   >
-                    <span className="font-medium">Facecam (top 35%)</span>
-                    <span className="text-[8px] text-studio-400">Corner-safe track</span>
+                    <span className="font-medium whitespace-nowrap">Facecam (top 35%)</span>
+                    <span className="text-[8px] text-studio-400 whitespace-nowrap">Corner-safe track</span>
                   </div>
                 </div>
 
@@ -242,10 +242,10 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
                       onLoadedMetadata={(e) => {
                         e.currentTarget.currentTime = seekTimeSec;
                       }}
-                      className="w-full h-full object-cover object-center"
+                      className="absolute inset-0 w-full h-full object-cover object-center"
                     />
                   ) : activeCoverUrl ? (
-                    <img src={activeCoverUrl} alt="Gameplay frame" className="w-full h-full object-cover object-bottom" />
+                    <img src={activeCoverUrl} alt="Gameplay frame" className="absolute inset-0 w-full h-full object-cover object-bottom" />
                   ) : null}
                   <div
                     className={`relative z-10 text-[10px] font-mono text-studio-200 flex flex-col items-center gap-0.5 px-2.5 py-1 rounded ${
@@ -302,10 +302,10 @@ export const LayoutCaptionPlayground: React.FC<LayoutCaptionPlaygroundProps> = (
                     onLoadedMetadata={(e) => {
                       e.currentTarget.currentTime = seekTimeSec;
                     }}
-                    className="w-full h-full object-cover object-center"
+                    className="absolute inset-0 w-full h-full object-cover object-center"
                   />
                 ) : activeCoverUrl ? (
-                  <img src={activeCoverUrl} alt="9:16 crop" className="w-full h-full object-cover" />
+                  <img src={activeCoverUrl} alt="9:16 crop" className="absolute inset-0 w-full h-full object-cover" />
                 ) : null}
                 <div
                   className={`relative z-10 text-[10.5px] font-mono text-studio-200 flex flex-col items-center gap-0.5 px-2.5 py-1 rounded ${

@@ -239,10 +239,30 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
         {/* Output Explorer & Export Actions */}
         <div className="pt-2 space-y-2.5">
           {hasRenderedShort && (
-            <div className="p-3 rounded-lg bg-studio-950 border border-studio-800 space-y-2">
-              <div className="text-[11px] font-mono text-studio-300 font-medium">
-                Rendered short video (1080×1920)
+            <div className="p-3 rounded-lg bg-studio-950 border border-studio-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-mono text-studio-300 font-medium">
+                  Rendered short video (1080×1920)
+                </div>
+                {media.coverDownloadUrl && (
+                  <a
+                    href={media.coverDownloadUrl}
+                    download={`${clip.clip_id}_cover.png`}
+                    className="text-[10px] font-mono text-tally-amber hover:underline"
+                  >
+                    Save cover (.png)
+                  </a>
+                )}
               </div>
+              {media.coverUrl && (
+                <div className="rounded-md overflow-hidden border border-studio-800 bg-black aspect-[9/16] max-h-44 w-24 mx-auto">
+                  <img
+                    src={media.coverUrl}
+                    alt={`${clip.title_hook} cover frame`}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
               {onPreviewShort && (
                 <button
                   type="button"

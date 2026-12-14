@@ -35,6 +35,7 @@ export const Header: React.FC<HeaderProps> = ({
   onWorkerNotice,
 }) => {
   const vramPct = vramTotalMb > 0 ? Math.round((vramUsedMb / vramTotalMb) * 100) : 0;
+  const isDetectingStatus = isBackendOnline && systemStatus === null;
   const isNvenc = systemStatus?.encoder === "h264_nvenc";
   const hasTelemetry = Boolean(systemStatus) || isBackendOnline;
   const modeTag = systemStatus?.worker_mode === "cloud" ? "Cloud" : "Local";
@@ -75,13 +76,21 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-1.5 font-mono text-[11px]">
           <span
             className={`w-1.5 h-1.5 rounded-full ${
-              !hasTelemetry ? "bg-tally-red" : isNvenc ? "bg-tally-emerald" : "bg-tally-amber"
+              !hasTelemetry
+                ? "bg-tally-red"
+                : isDetectingStatus
+                ? "bg-tally-amber animate-pulse"
+                : isNvenc
+                ? "bg-tally-emerald"
+                : "bg-tally-amber"
             }`}
           />
           <span className="text-studio-400">Encoder:</span>
           <span className="text-studio-200 font-medium">
             {!hasTelemetry
               ? "Worker offline"
+              : isDetectingStatus
+              ? "Detecting GPU..."
               : isNvenc
               ? `NVENC (${modeTag})`
               : `x264 CPU (${modeTag})`}

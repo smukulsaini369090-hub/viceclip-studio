@@ -128,13 +128,22 @@ async def detect_easter_egg_coordinates(
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
-        img = Image.open(image_path)
+        with Image.open(image_path) as raw_img:
+            img = raw_img.convert("RGB")
+        img.thumbnail((640, 360))
+
+        gen_cfg = types.GenerateContentConfig(
+            temperature=0.2,
+            max_output_tokens=256,
+            response_mime_type="application/json",
+        )
+
         for model_name in candidate_models:
             try:
                 response = client.models.generate_content(
                     model=model_name,
                     contents=[prompt, img],
-                    config=types.GenerateContentConfig(temperature=0.2, max_output_tokens=256),
+                    config=gen_cfg,
                 )
                 raw_text = getattr(response, "text", None)
                 text = raw_text if isinstance(raw_text, str) else ""
