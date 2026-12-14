@@ -292,7 +292,13 @@ async def generate_transformative_commentary(
       3. Mixes audio ducking original gameplay to -18 dB.
       4. Transcribes the new commentary to produce word-level timestamps.
     """
-    out_dir = Path(output_dir)
+    from app.db.models import SAFE_VOICE_RE, validate_safe_id
+
+    clip_id = validate_safe_id(clip_id, "clip_id")
+    if not SAFE_VOICE_RE.match((voice or "").strip()):
+        raise ValueError("Invalid commentary voice identifier")
+
+    out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Script Generation

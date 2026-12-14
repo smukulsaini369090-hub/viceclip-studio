@@ -347,7 +347,9 @@ class ViceClipSettings(BaseSettings):
 
     @property
     def allowed_cors_origins(self) -> list[str]:
-        """Combine local Studio URLs with configured CORS_ORIGINS."""
+        """Combine local Studio URLs with validated explicit CORS_ORIGINS (no wildcards)."""
+        from urllib.parse import urlparse
+
         origins = [
             "http://localhost:3000",
             "http://127.0.0.1:3000",
@@ -356,8 +358,13 @@ class ViceClipSettings(BaseSettings):
         ]
         for raw in (self.cors_origins or "").split(","):
             val = raw.strip().rstrip("/")
-            if val and val not in origins:
-                origins.append(val)
+            if not val or "*" in val:
+                continue
+            parsed = urlparse(val)
+            if parsed.scheme.lower() in ("http", "https") and parsed.netloc and not parsed.username and not parsed.password:
+                clean = f"{parsed.scheme.lower()}://{parsed.netloc}"
+                if clean not in origins:
+                    origins.append(clean)
         return origins
 
     @property

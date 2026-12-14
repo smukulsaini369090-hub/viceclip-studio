@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from app.config import get_settings
 from app.core.gemini_brain import test_gemini_connection
@@ -23,9 +24,11 @@ from app.core.vram_manager import get_vram_usage_mb
 from app.db.database import build_clip_media_urls, get_db
 from app.db.models import (
     GeminiTestResult,
+    SAFE_MODEL_RE,
     SettingsResponse,
     SystemStatus,
     UploadKit,
+    validate_safe_id,
 )
 
 logger = logging.getLogger("viceclip.api.system")
@@ -34,20 +37,64 @@ router = APIRouter(prefix="/api", tags=["System & Settings"])
 
 
 ALLOWED_COOKIE_BROWSERS = {"", "chrome", "brave", "edge", "firefox", "opera", "vivaldi"}
+ALLOWED_WHISPER_MODELS = {"tiny", "tiny.en", "base", "base.en", "small", "small.en", "medium", "medium.en", "large-v2", "large-v3", "turbo"}
+ALLOWED_NVENC_PRESETS = {"p1", "p2", "p3", "p4", "p5", "p6", "p7"}
+ALLOWED_CAPTION_THEMES = {"vice_city_neon", "rockstar_bold", "clean_minimal"}
+MAX_COOKIES_BYTES = 512_000
 
 
 class UpdateSettingsRequest(BaseModel):
     """Payload to update application settings."""
-    gemini_api_key: Optional[str] = None
-    gemini_fast_model: Optional[str] = None
-    gemini_deep_model: Optional[str] = None
+    gemini_api_key: Optional[str] = Field(default=None, max_length=256)
+    gemini_fast_model: Optional[str] = Field(default=None, max_length=128)
+    gemini_deep_model: Optional[str] = Field(default=None, max_length=128)
     whisper_model_size: Optional[str] = None
     nvenc_preset: Optional[str] = None
-    target_fps: Optional[int] = None
+    target_fps: Optional[int] = Field(default=None, ge=24, le=120)
     caption_theme: Optional[str] = None
-    youtube_cookies_text: Optional[str] = None
-    ytdlp_cookies_browser: Optional[str] = None
+    youtube_cookies_text: Optional[str] = Field(default=None, max_length=MAX_COOKIES_BYTES)
+    ytdlp_cookies_browser: Optional[str] = Field(default=None, max_length=32)
     clear_youtube_cookies: bool = False
+
+    @field_validator("gemini_fast_model", "gemini_deep_model")
+    @classmethod
+    def _validate_model_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if cleaned and not SAFE_MODEL_RE.match(cleaned):
+            raise ValueError("Invalid Gemini model identifier")
+        return cleaned
+
+    @field_validator("whisper_model_size")
+    @classmethod
+    def _validate_whisper_size(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip().lower()
+        if cleaned and cleaned not in ALLOWED_WHISPER_MODELS:
+            raise ValueError(f"Unsupported whisper_model_size '{cleaned}'")
+        return cleaned
+
+    @field_validator("nvenc_preset")
+    @classmethod
+    def _validate_nvenc_preset(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip().lower()
+        if cleaned and cleaned not in ALLOWED_NVENC_PRESETS:
+            raise ValueError(f"Unsupported nvenc_preset '{cleaned}' (choose p1-p7)")
+        return cleaned
+
+    @field_validator("caption_theme")
+    @classmethod
+    def _validate_caption_theme(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if cleaned and cleaned not in ALLOWED_CAPTION_THEMES:
+            raise ValueError("Unsupported caption_theme")
+        return cleaned
 
 
 class OpenFolderRequest(BaseModel):
@@ -62,6 +109,7 @@ async def get_system_status() -> SystemStatus:
     cfg = get_settings()
     caps = cfg.check_capabilities(force_refresh=False)
     used_mb, total_mb = get_vram_usage_mb()
+    mode = cfg.resolved_worker_mode
 
     return SystemStatus(
         ffmpeg_available=caps["ffmpeg"],
@@ -71,8 +119,8 @@ async def get_system_status() -> SystemStatus:
         vram_total_mb=total_mb,
         encoder=caps["encoder"],
         python_version=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
-        workspace_dir=cfg.workspace_dir,
-        worker_mode=cfg.resolved_worker_mode,
+        workspace_dir="cloud-sandbox" if mode == "cloud" else cfg.workspace_dir,
+        worker_mode=mode,
         auth_required=bool((cfg.worker_access_token or "").strip()),
     )
 
@@ -81,6 +129,7 @@ async def get_system_status() -> SystemStatus:
 async def get_settings_endpoint() -> SettingsResponse:
     """Returns safe current configuration options without exposing secret tokens or cookie contents."""
     cfg = get_settings()
+    mode = cfg.resolved_worker_mode
     return SettingsResponse(
         gemini_api_key_set=bool(cfg.gemini_api_key),
         gemini_fast_model=cfg.gemini_fast_model,
@@ -89,7 +138,7 @@ async def get_settings_endpoint() -> SettingsResponse:
         nvenc_preset=cfg.nvenc_preset,
         target_fps=cfg.target_fps,
         caption_theme="vice_city_neon",
-        output_dir=cfg.output_dir,
+        output_dir="output" if mode == "cloud" else cfg.output_dir,
         youtube_cookies_set=bool(cfg.resolved_youtube_cookies_file),
         youtube_cookies_browser=cfg.ytdlp_cookies_browser or "",
     )
@@ -151,6 +200,11 @@ async def update_settings_endpoint(req: UpdateSettingsRequest) -> dict:
         managed = cfg.managed_cookies_path
         managed.parent.mkdir(parents=True, exist_ok=True)
         managed.write_text(clean_cookies, encoding="utf-8")
+        if os.name != "nt":
+            try:
+                os.chmod(managed, 0o600)
+            except OSError:
+                pass
         cfg.ytdlp_cookies_file = str(managed)
 
     return {"success": True, "message": "Settings updated successfully"}
@@ -166,12 +220,30 @@ async def test_gemini_endpoint() -> GeminiTestResult:
 async def open_output_folder_endpoint(req: OpenFolderRequest) -> dict:
     """
     Opens Windows Explorer / OS file browser locally, or returns hosted download hint in cloud mode.
+    Enforces strict ID and path confinement under ``cfg.output_dir``.
     """
     cfg = get_settings()
-    target_path = Path(cfg.output_dir).resolve()
+    output_root = Path(cfg.output_dir).resolve()
+    output_root.mkdir(parents=True, exist_ok=True)
+    target_path = output_root
 
+    clean_video_id: Optional[str] = None
+    clean_clip_id: Optional[str] = None
     if req.video_id:
-        clip_dir = target_path / "clips" / req.video_id
+        try:
+            clean_video_id = validate_safe_id(req.video_id, "video_id")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    if req.clip_id:
+        try:
+            clean_clip_id = validate_safe_id(req.clip_id, "clip_id")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    if clean_video_id:
+        clip_dir = (output_root / "clips" / clean_video_id).resolve()
+        if not clip_dir.is_relative_to(output_root):
+            raise HTTPException(status_code=400, detail="Invalid video_id path")
         if clip_dir.is_dir():
             target_path = clip_dir
 
@@ -179,13 +251,13 @@ async def open_output_folder_endpoint(req: OpenFolderRequest) -> dict:
         return {
             "success": True,
             "hosted": True,
-            "path": str(target_path),
+            "path": "output",
             "message": "Cloud worker active — use Download MP4 to save clips to your device.",
         }
 
-    if req.clip_id and req.video_id:
-        variant_a = target_path / f"{req.clip_id}_variant_A.mp4"
-        if variant_a.is_file():
+    if clean_clip_id and clean_video_id:
+        variant_a = (target_path / f"{clean_clip_id}_variant_A.mp4").resolve()
+        if variant_a.is_relative_to(output_root) and variant_a.is_file():
             if sys.platform == "win32":
                 subprocess.Popen(["explorer.exe", f"/select,{str(variant_a)}"])
                 return {"success": True, "hosted": False, "path": str(variant_a)}
@@ -203,11 +275,16 @@ async def open_output_folder_endpoint(req: OpenFolderRequest) -> dict:
 @router.get("/upload-kit/{clip_id}")
 async def get_upload_kit_endpoint(clip_id: str) -> dict:
     """Retrieves 1-Click Upload Kit metadata for a specific clip."""
+    try:
+        clean_clip_id = validate_safe_id(clip_id, "clip_id")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM clip_candidates WHERE clip_id = ?", (clip_id,))
+    cursor = await db.execute("SELECT * FROM clip_candidates WHERE clip_id = ?", (clean_clip_id,))
     row = await cursor.fetchone()
     if not row:
-        raise HTTPException(status_code=404, detail=f"Clip {clip_id} not found")
+        raise HTTPException(status_code=404, detail=f"Clip {clean_clip_id} not found")
 
     clip = dict(row)
     upload_kit_raw = clip.get("upload_kit_json", "{}")
@@ -228,7 +305,7 @@ async def get_upload_kit_endpoint(clip_id: str) -> dict:
 
     return {
         "success": True,
-        "clip_id": clip_id,
+        "clip_id": clean_clip_id,
         "title_hook": clip.get("title_hook", ""),
         "upload_kit": kit_data,
         "cover_path": cover,
@@ -241,10 +318,15 @@ async def get_upload_kit_endpoint(clip_id: str) -> dict:
 @router.patch("/upload-kit/{clip_id}")
 async def update_upload_kit_endpoint(clip_id: str, kit: UploadKit) -> dict:
     """Updates custom titles, hashtags, or pinned comment for a clip."""
+    try:
+        clean_clip_id = validate_safe_id(clip_id, "clip_id")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     db = await get_db()
     await db.execute(
         "UPDATE clip_candidates SET upload_kit_json = ? WHERE clip_id = ?",
-        (json.dumps(kit.model_dump()), clip_id),
+        (json.dumps(kit.model_dump()), clean_clip_id),
     )
     await db.commit()
-    return {"success": True, "message": f"Upload Kit for {clip_id} updated"}
+    return {"success": True, "message": f"Upload Kit for {clean_clip_id} updated"}

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Path as ApiPath, Query
 
 from app.db.database import (
     vault_delete_entry,
@@ -55,11 +55,14 @@ async def log_vault_entry_endpoint(entry: RetentionVaultEntry) -> dict:
         }
     except Exception as exc:
         logger.error("Failed to log retention vault entry: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail="Failed to log Retention Vault metrics.")
 
 
 @router.patch("/{entry_id}")
-async def update_vault_entry_endpoint(entry_id: int, payload: RetentionVaultUpdate) -> dict:
+async def update_vault_entry_endpoint(
+    payload: RetentionVaultUpdate,
+    entry_id: int = ApiPath(..., ge=1),
+) -> dict:
     """Updates views, AVD %, or notes for an existing vault entry."""
     update_data = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not update_data:
@@ -70,7 +73,7 @@ async def update_vault_entry_endpoint(entry_id: int, payload: RetentionVaultUpda
 
 
 @router.delete("/{entry_id}")
-async def delete_vault_entry_endpoint(entry_id: int) -> dict:
+async def delete_vault_entry_endpoint(entry_id: int = ApiPath(..., ge=1)) -> dict:
     """Removes a record from the Retention Vault."""
     await vault_delete_entry(entry_id)
     return {"success": True, "message": f"Vault entry #{entry_id} deleted"}

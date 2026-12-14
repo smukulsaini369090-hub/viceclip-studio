@@ -31,7 +31,12 @@ RUN python3 -m pip install --no-cache-dir --upgrade pip setuptools wheel \
 
 COPY backend /app/backend
 RUN mkdir -p /app/assets/music /app/assets/sfx /data/cache /data/output/clips /data/output/covers \
-    && python3 /app/backend/scripts/generate_default_assets.py
+    && python3 /app/backend/scripts/generate_default_assets.py \
+    && groupadd --system --gid 10001 appuser \
+    && useradd --system --uid 10001 --gid appuser --home-dir /app --shell /usr/sbin/nologin appuser \
+    && chown -R appuser:appuser /app /data
+
+USER appuser
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \

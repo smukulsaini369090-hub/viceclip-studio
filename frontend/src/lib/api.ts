@@ -26,10 +26,23 @@ function appendTokenQuery(url: string): string {
 
 export function resolveMediaUrl(pathOrUrl?: string | null): string {
   if (!pathOrUrl) return "";
-  if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) {
-    return pathOrUrl;
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed || trimmed.startsWith("//")) return "";
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password) {
+        return parsed.toString();
+      }
+    } catch {
+      return "";
+    }
+    return "";
   }
-  const normalized = pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return "";
+  }
+  const normalized = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
   return `${getWorkerBaseUrl()}${normalized}`;
 }
 
@@ -84,11 +97,11 @@ export function getClipMediaUrls(
       : "";
 
   return {
-    previewAUrl: resolveMediaUrl(rawPreviewA),
-    previewBUrl: resolveMediaUrl(rawPreviewB),
+    previewAUrl: appendTokenQuery(resolveMediaUrl(rawPreviewA)),
+    previewBUrl: appendTokenQuery(resolveMediaUrl(rawPreviewB)),
     downloadAUrl: appendTokenQuery(resolveMediaUrl(rawDownloadA)),
     downloadBUrl: appendTokenQuery(resolveMediaUrl(rawDownloadB)),
-    coverUrl: resolveMediaUrl(rawCover),
+    coverUrl: appendTokenQuery(resolveMediaUrl(rawCover)),
     coverDownloadUrl: appendTokenQuery(resolveMediaUrl(rawCoverDownload)),
   };
 }

@@ -14,14 +14,39 @@ const STORAGE_TOKEN_KEY = "viceclip_worker_token";
 
 let queryInitialized = false;
 
+function sanitizeHttpUrl(raw: string, allowRelativePath = false): string | null {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return null;
+  if (allowRelativePath && trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  try {
+    const candidate =
+      /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?$/i.test(trimmed.replace(/\/+$/, ""))
+          ? `http://${trimmed}`
+          : trimmed.includes("://") || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
+            ? trimmed
+            : `https://${trimmed}`;
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      parsed.username = "";
+      parsed.password = "";
+    }
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeWorkerUrl(raw: string): string {
   const trimmed = (raw || "").trim().replace(/\/+$/, "");
   if (!trimmed) return DEFAULT_LOCAL_WORKER_URL;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?$/i.test(trimmed)) {
-    return `http://${trimmed}`;
-  }
-  return `https://${trimmed}`;
+  return sanitizeHttpUrl(trimmed, false) ?? DEFAULT_LOCAL_WORKER_URL;
 }
 
 export function initWorkerFromUrlQuery(): void {
@@ -60,7 +85,7 @@ export function getWorkerBaseUrl(): string {
   initWorkerFromUrlQuery();
   try {
     const stored = (window.localStorage.getItem(STORAGE_URL_KEY) || "").trim().replace(/\/+$/, "");
-    if (stored) return stored;
+    if (stored) return normalizeWorkerUrl(stored);
   } catch {
     // ignore storage errors
   }

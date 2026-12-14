@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.config import get_settings
+from app.db.models import validate_safe_id
 
 logger = logging.getLogger("viceclip.slicer")
 
@@ -71,8 +72,9 @@ def slice_clip_sync(
     """
     settings = get_settings()
     ffmpeg_bin = settings.ffmpeg_path
+    clip_id = validate_safe_id(clip_id, "clip_id")
 
-    out_dir = Path(output_dir)
+    out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     orig_duration = max(0.5, end_sec - start_sec)
@@ -113,8 +115,12 @@ def slice_clip_sync(
     relative_start = actual_pre_roll
     relative_end = relative_start + target_duration
 
-    sliced_video = str(out_dir / f"{clip_id}_slice.mp4")
-    sliced_audio = str(out_dir / f"{clip_id}_slice.m4a")
+    sliced_video_path = (out_dir / f"{clip_id}_slice.mp4").resolve()
+    sliced_audio_path = (out_dir / f"{clip_id}_slice.m4a").resolve()
+    if not sliced_video_path.is_relative_to(out_dir) or not sliced_audio_path.is_relative_to(out_dir):
+        raise ValueError("Resolved slice output path escapes target directory")
+    sliced_video = str(sliced_video_path)
+    sliced_audio = str(sliced_audio_path)
 
     logger.info(
         "Slicing clip '%s': source [%.2fs - %.2fs] -> slice [%.2fs + %.2fs dur]",

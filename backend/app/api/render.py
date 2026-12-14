@@ -20,14 +20,14 @@ from pydantic import BaseModel, Field
 from app.api.telemetry import broadcast_telemetry
 from app.config import get_settings
 from app.db.database import build_clip_media_urls
-from app.db.models import CropOverride, RenderSettings, TrimAdjustment
+from app.db.models import CropOverride, RenderSettings, SAFE_ID_RE, TrimAdjustment, validate_safe_id
 from app.services.pipeline import run_render_pipeline
 
 logger = logging.getLogger("viceclip.api.render")
 
 router = APIRouter(prefix="/api/render", tags=["Render"])
 
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_ID_RE = SAFE_ID_RE
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(?:mp4|png|jpg)$", re.IGNORECASE)
 
 
@@ -43,7 +43,7 @@ class RenderClipRequest(BaseModel):
 class RenderMultipleRequest(BaseModel):
     """Payload to render multiple candidate clips sequentially."""
     video_id: str
-    clip_ids: list[str] = Field(min_length=1)
+    clip_ids: list[str] = Field(min_length=1, max_length=20)
     settings: Optional[RenderSettings] = None
 
 
@@ -58,38 +58,54 @@ async def render_clip_endpoint(req: RenderClipRequest) -> dict:
       - Extracts high-contrast Shorts cover PNG frame.
     """
     try:
+        video_id = validate_safe_id(req.video_id, "video_id")
+        clip_id = validate_safe_id(req.clip_id, "clip_id")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    try:
         result = await run_render_pipeline(
-            video_id=req.video_id,
-            clip_id=req.clip_id,
+            video_id=video_id,
+            clip_id=clip_id,
             settings=req.settings,
             custom_crop=req.custom_crop,
             trim=req.trim,
             telemetry_cb=broadcast_telemetry,
         )
         return {"success": True, **result}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
-        logger.exception("Render failed for clip %s (%s): %s", req.clip_id, req.video_id, exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        logger.exception("Render failed for clip %s (%s): %s", clip_id, video_id, exc)
+        raise HTTPException(status_code=500, detail="Render pipeline failed internally. Check server logs or clip parameters.")
 
 
 @router.post("/batch")
 async def render_multiple_endpoint(req: RenderMultipleRequest) -> dict:
     """Renders multiple candidate clips for a video sequentially."""
+    try:
+        video_id = validate_safe_id(req.video_id, "video_id")
+        clean_clip_ids = [validate_safe_id(cid, "clip_id") for cid in req.clip_ids]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     results: list[dict] = []
     errors: list[dict] = []
 
-    for cid in req.clip_ids:
+    for cid in clean_clip_ids:
         try:
             res = await run_render_pipeline(
-                video_id=req.video_id,
+                video_id=video_id,
                 clip_id=cid,
                 settings=req.settings,
                 telemetry_cb=broadcast_telemetry,
             )
             results.append(res)
+        except ValueError as exc:
+            errors.append({"clip_id": cid, "error": str(exc)})
         except Exception as exc:
             logger.error("Failed to render clip %s: %s", cid, exc)
-            errors.append({"clip_id": cid, "error": str(exc)})
+            errors.append({"clip_id": cid, "error": "Render failed internally."})
 
     return {
         "success": len(errors) == 0,

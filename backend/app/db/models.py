@@ -12,9 +12,22 @@ Strongly-typed schemas for:
 from __future__ import annotations
 
 import json
+import re
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
+
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SAFE_VOICE_RE = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
+SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{2,128}$")
+
+
+def validate_safe_id(value: str, field_name: str = "identifier") -> str:
+    """Enforce single-segment alphanumeric/dash/underscore identifiers to prevent path traversal."""
+    cleaned = (value or "").strip()
+    if not SAFE_ID_RE.match(cleaned):
+        raise ValueError(f"Invalid {field_name}: must match ^[A-Za-z0-9_-]{{1,64}}$")
+    return cleaned
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -95,6 +108,11 @@ class ClipCandidate(BaseModel):
     @property
     def duration_sec(self) -> float:
         return round(self.end_sec - self.start_sec, 1)
+
+    @field_validator("clip_id")
+    @classmethod
+    def _validate_clip_id(cls, v: str) -> str:
+        return validate_safe_id(v, "clip_id")
 
     @field_validator("end_sec")
     @classmethod
@@ -208,6 +226,14 @@ class RenderSettings(BaseModel):
     )
     manual_gemini_mode: bool = Field(default=False, description="Manual copy-paste Gemini web mode")
     commentary_voice: str = Field(default="en-US-GuyNeural", description="edge-tts voice name")
+
+    @field_validator("commentary_voice")
+    @classmethod
+    def _validate_voice(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if not SAFE_VOICE_RE.match(cleaned):
+            raise ValueError("Invalid commentary_voice identifier")
+        return cleaned
     custom_crop: Optional[dict] = Field(default=None, description="Custom 9:16 crop box {x, y, w, h}")
     enable_scene_detect: bool = Field(
         default=True,
@@ -226,7 +252,7 @@ class RenderSettings(BaseModel):
 class AnalyzeRequest(BaseModel):
     """Request body to start analysing a YouTube video."""
 
-    url: str = Field(description="YouTube video URL")
+    url: str = Field(min_length=5, max_length=2048, description="YouTube video URL")
     settings: Optional[RenderSettings] = None
 
 
@@ -243,7 +269,7 @@ class ManualGeminiInput(BaseModel):
     The ``parse_clips`` method validates against ViralBrainResponse.
     """
 
-    json_text: str = Field(description="Raw JSON pasted from gemini.google.com")
+    json_text: str = Field(min_length=2, max_length=500_000, description="Raw JSON pasted from gemini.google.com")
 
     def parse_clips(self) -> ViralBrainResponse:
         raw = json.loads(self.json_text)
@@ -256,6 +282,11 @@ class TrimAdjustment(BaseModel):
     clip_id: str
     start_sec: float = Field(ge=0)
     end_sec: float = Field(ge=0)
+
+    @field_validator("clip_id")
+    @classmethod
+    def _validate_trim_clip_id(cls, v: str) -> str:
+        return validate_safe_id(v, "clip_id")
 
     @field_validator("end_sec")
     @classmethod
@@ -276,6 +307,11 @@ class CropOverride(BaseModel):
     w: float = Field(gt=0, le=1, description="Normalised width")
     h: float = Field(gt=0, le=1, description="Normalised height")
 
+    @field_validator("clip_id")
+    @classmethod
+    def _validate_crop_clip_id(cls, v: str) -> str:
+        return validate_safe_id(v, "clip_id")
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # RETENTION VAULT PAYLOADS
@@ -287,27 +323,37 @@ class RetentionVaultEntry(BaseModel):
 
     clip_id: str
     video_id: str
-    title_hook: str = ""
+    title_hook: str = Field(default="", max_length=300)
     views_48h: int = Field(default=0, ge=0)
     avd_pct: float = Field(default=0, ge=0, le=100)
     viewed_pct: float = Field(default=0, ge=0, le=100)
     swiped_pct: float = Field(default=0, ge=0, le=100)
-    hook_formula: str = ""
-    clip_pattern: str = ""
-    banner_text: str = ""
-    notes: str = ""
+    hook_formula: str = Field(default="", max_length=200)
+    clip_pattern: str = Field(default="", max_length=200)
+    banner_text: str = Field(default="", max_length=300)
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("clip_id")
+    @classmethod
+    def _validate_vault_clip_id(cls, v: str) -> str:
+        return validate_safe_id(v, "clip_id")
+
+    @field_validator("video_id")
+    @classmethod
+    def _validate_vault_video_id(cls, v: str) -> str:
+        return validate_safe_id(v, "video_id")
 
 
 class RetentionVaultUpdate(BaseModel):
     """Partial update for a retention vault entry."""
 
-    views_48h: Optional[int] = None
-    avd_pct: Optional[float] = None
-    viewed_pct: Optional[float] = None
-    swiped_pct: Optional[float] = None
-    hook_formula: Optional[str] = None
-    clip_pattern: Optional[str] = None
-    notes: Optional[str] = None
+    views_48h: Optional[int] = Field(default=None, ge=0)
+    avd_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    viewed_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    swiped_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    hook_formula: Optional[str] = Field(default=None, max_length=200)
+    clip_pattern: Optional[str] = Field(default=None, max_length=200)
+    notes: Optional[str] = Field(default=None, max_length=2000)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

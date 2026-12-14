@@ -227,7 +227,7 @@ namespace ViceClipLauncher
         {
             try
             {
-                if (IsEndpointAlive("http://127.0.0.1:8000/api/health") && (_singlePortMode || IsEndpointAlive("http://localhost:3000")))
+                if (IsEndpointAlive("127.0.0.1", 8000, "/api/health") && (_singlePortMode || IsEndpointAlive("localhost", 3000, "/")))
                 {
                     LogLine("[OK] ViceClip Studio is already running.");
                     SetStatus("Running cleanly at " + _studioUrl, Emerald);
@@ -278,8 +278,8 @@ namespace ViceClipLauncher
                 for (int i = 0; i < 60; i++)
                 {
                     if (_shuttingDown) return;
-                    if (!backendReady) backendReady = IsEndpointAlive("http://127.0.0.1:8000/api/health");
-                    if (!frontendReady) frontendReady = IsEndpointAlive("http://localhost:3000");
+                    if (!backendReady) backendReady = IsEndpointAlive("127.0.0.1", 8000, "/api/health");
+                    if (!frontendReady) frontendReady = IsEndpointAlive("localhost", 3000, "/");
                     if (backendReady && frontendReady) break;
                     Thread.Sleep(500);
                 }
@@ -407,13 +407,22 @@ namespace ViceClipLauncher
             catch { }
         }
 
-        private static bool IsEndpointAlive(string url)
+        private static bool IsEndpointAlive(string loopbackHost, int port, string path)
         {
             try
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                if (port < 1 || port > 65535) return false;
+                string safeHost = string.Equals(loopbackHost, "localhost", StringComparison.OrdinalIgnoreCase)
+                    ? "localhost"
+                    : "127.0.0.1";
+                string safePath = (path ?? "/").StartsWith("/") ? (path ?? "/") : "/";
+                Uri endpoint = new Uri(string.Format("http://{0}:{1}{2}", safeHost, port, safePath), UriKind.Absolute);
+                if (!endpoint.IsLoopback) return false;
+
+                HttpWebRequest req = WebRequest.CreateHttp(endpoint);
                 req.Method = "GET";
                 req.Timeout = 1500;
+                req.AllowAutoRedirect = false;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {
                     return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 500;
@@ -491,8 +500,53 @@ namespace ViceClipLauncher
             }
         }
 
+        private static bool IsSafeUninstallDirectory(string installDir)
+        {
+            if (string.IsNullOrWhiteSpace(installDir)) return false;
+            if (installDir.IndexOfAny(new[] { '"', '&', '|', '%', ';', '\r', '\n', '>', '<' }) >= 0) return false;
+            string fullRoot;
+            try { fullRoot = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+            catch { return false; }
+
+            string pathRoot = (Path.GetPathRoot(fullRoot) ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(fullRoot, pathRoot, StringComparison.OrdinalIgnoreCase)) return false;
+
+            string[] protectedFolders = new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            };
+            foreach (string pf in protectedFolders)
+            {
+                if (!string.IsNullOrEmpty(pf))
+                {
+                    string cleanPf = Path.GetFullPath(pf).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(fullRoot, cleanPf, StringComparison.OrdinalIgnoreCase)) return false;
+                }
+            }
+            return File.Exists(Path.Combine(fullRoot, "backend", "app", "main.py"));
+        }
+
         private static int RunUninstall(string installDir, bool silent)
         {
+            if (!IsSafeUninstallDirectory(installDir))
+            {
+                if (!silent)
+                {
+                    MessageBox.Show(
+                        "Safety check stopped uninstall: invalid or non-ViceClip Studio directory:\n" + installDir,
+                        "Uninstall ViceClip Studio",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                }
+                return 2;
+            }
+
             if (!silent)
             {
                 DialogResult res = MessageBox.Show(

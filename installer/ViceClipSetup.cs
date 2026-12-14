@@ -274,9 +274,9 @@ namespace ViceClipSetup
         {
             if (_isRunning) return;
             string installDir = (_dirBox.Text ?? "").Trim();
-            if (string.IsNullOrEmpty(installDir))
+            if (!InstallerCore.IsValidInstallDirectory(installDir))
             {
-                MessageBox.Show("Please choose a valid installation folder.", "ViceClip Studio Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Please choose a dedicated ViceClip Studio subfolder (avoid drive roots, system folders, or special shell characters).", "ViceClip Studio Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             bool makeShortcuts = _shortcutChk.Checked;
@@ -414,8 +414,41 @@ namespace ViceClipSetup
 
     internal static class InstallerCore
     {
+        public static bool IsValidInstallDirectory(string targetDir)
+        {
+            if (string.IsNullOrWhiteSpace(targetDir)) return false;
+            if (targetDir.IndexOfAny(new[] { '"', '&', '|', '%', ';', '\r', '\n', '>', '<' }) >= 0) return false;
+            string fullRoot;
+            try { fullRoot = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+            catch { return false; }
+
+            string pathRoot = (Path.GetPathRoot(fullRoot) ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(fullRoot, pathRoot, StringComparison.OrdinalIgnoreCase)) return false;
+
+            string[] protectedFolders = new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            };
+            foreach (string pf in protectedFolders)
+            {
+                if (!string.IsNullOrEmpty(pf))
+                {
+                    string cleanPf = Path.GetFullPath(pf).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(fullRoot, cleanPf, StringComparison.OrdinalIgnoreCase)) return false;
+                }
+            }
+            return true;
+        }
+
         public static void ExtractEmbeddedPayload(string targetDir, Action<string> log)
         {
+            if (!IsValidInstallDirectory(targetDir))
+            {
+                throw new InvalidOperationException("Invalid target installation directory.");
+            }
             string fullRoot = Path.GetFullPath(targetDir);
             Directory.CreateDirectory(fullRoot);
             string normalizedRoot = fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -431,6 +464,10 @@ namespace ViceClipSetup
                     {
                         string rel = (entry.FullName ?? "").Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
                         if (string.IsNullOrEmpty(rel)) continue;
+                        if (Path.IsPathRooted(rel) || rel.IndexOf("..", StringComparison.Ordinal) >= 0)
+                        {
+                            throw new InvalidOperationException("Blocked unsafe traversal archive entry: " + rel);
+                        }
 
                         string destPath = Path.GetFullPath(Path.Combine(fullRoot, rel));
                         if (!destPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))

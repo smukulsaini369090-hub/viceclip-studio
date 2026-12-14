@@ -21,7 +21,7 @@ from app.db.database import (
     clips_get_by_video,
     clips_save_candidates,
 )
-from app.db.models import AnalyzeRequest, ManualGeminiInput
+from app.db.models import AnalyzeRequest, ManualGeminiInput, validate_safe_id
 from app.services.pipeline import run_analysis_pipeline
 
 logger = logging.getLogger("viceclip.api.analysis")
@@ -51,7 +51,7 @@ async def analyze_video_endpoint(req: AnalyzeRequest) -> dict:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         logger.exception("Analysis pipeline failed for %s: %s", req.url, exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail="Video analysis failed internally. Check server logs or try again.")
 
 
 @router.post("/manual-gemini/parse")
@@ -65,30 +65,35 @@ async def parse_manual_gemini_endpoint(
       - Validates against Pydantic ViralBrainResponse schema.
       - Saves candidate clips into SQLite Smart Cache.
     """
-    cached = await cache_get_video(video_id)
+    try:
+        clean_video_id = validate_safe_id(video_id, "video_id")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    cached = await cache_get_video(clean_video_id)
     if not cached:
-        raise HTTPException(status_code=404, detail=f"Video {video_id} not found in cache")
+        raise HTTPException(status_code=404, detail=f"Video {clean_video_id} not found in cache")
 
     try:
         parsed_response = parse_manual_response(payload.json_text)
         clips_dicts = [c.model_dump() for c in parsed_response.clips]
 
-        await clips_save_candidates(video_id, clips_dicts)
-        saved_clips = await clips_get_by_video(video_id)
+        await clips_save_candidates(clean_video_id, clips_dicts)
+        saved_clips = await clips_get_by_video(clean_video_id)
 
-        logger.info("Successfully parsed and saved %d clips for %s from Gemini Web JSON", len(saved_clips), video_id)
+        logger.info("Successfully parsed and saved %d clips for %s from Gemini Web JSON", len(saved_clips), clean_video_id)
         return {
             "success": True,
-            "video_id": video_id,
+            "video_id": clean_video_id,
             "clips": saved_clips,
             "analysis_summary": parsed_response.analysis_summary,
             "video_type": parsed_response.video_type,
         }
     except Exception as exc:
-        logger.error("Failed to parse manual Gemini JSON for %s: %s", video_id, exc)
+        logger.error("Failed to parse manual Gemini JSON for %s: %s", clean_video_id, exc)
         raise HTTPException(
             status_code=400,
-            detail=f"Invalid Gemini response format: {exc}. Ensure the full JSON object is pasted."
+            detail="Invalid Gemini JSON format. Ensure the full JSON object matching the prompt schema is pasted."
         )
 
 
@@ -102,11 +107,16 @@ async def list_cache_endpoint(limit: int = Query(50, ge=1, le=100)) -> dict:
 @router.get("/cache/{video_id}")
 async def get_cached_video_endpoint(video_id: str) -> dict:
     """Retrieves full cached intelligence and candidate clips for a single video."""
-    video = await cache_get_video(video_id)
-    if not video:
-        raise HTTPException(status_code=404, detail=f"Video {video_id} not found in cache")
+    try:
+        clean_video_id = validate_safe_id(video_id, "video_id")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    clips = await clips_get_by_video(video_id)
+    video = await cache_get_video(clean_video_id)
+    if not video:
+        raise HTTPException(status_code=404, detail=f"Video {clean_video_id} not found in cache")
+
+    clips = await clips_get_by_video(clean_video_id)
     return {
         "success": True,
         "video": video,
@@ -117,5 +127,10 @@ async def get_cached_video_endpoint(video_id: str) -> dict:
 @router.delete("/cache/{video_id}")
 async def delete_cached_video_endpoint(video_id: str) -> dict:
     """Deletes a video and all its candidate clips from the SQLite Smart Cache."""
-    await cache_delete_video(video_id)
-    return {"success": True, "message": f"Video {video_id} removed from cache"}
+    try:
+        clean_video_id = validate_safe_id(video_id, "video_id")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    await cache_delete_video(clean_video_id)
+    return {"success": True, "message": f"Video {clean_video_id} removed from cache"}

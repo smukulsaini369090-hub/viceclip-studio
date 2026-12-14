@@ -65,6 +65,7 @@ from app.db.models import (
     TranscriptSegment,
     TrimAdjustment,
     VisualSpike,
+    validate_safe_id,
 )
 
 logger = logging.getLogger("viceclip.pipeline")
@@ -349,6 +350,8 @@ async def run_render_pipeline(
     """
     cfg = get_settings()
     opts = settings or RenderSettings()
+    video_id = validate_safe_id(video_id, "video_id")
+    clip_id = validate_safe_id(clip_id, "clip_id")
 
     cached = await cache_get_video(video_id)
     if not cached:
@@ -364,7 +367,10 @@ async def run_render_pipeline(
     end_sec = trim.end_sec if trim else target_clip["end_sec"]
     clip_db_id = target_clip["id"]
 
-    clip_out_dir = Path(cfg.output_dir) / "clips" / video_id
+    clips_base = (Path(cfg.output_dir).resolve() / "clips").resolve()
+    clip_out_dir = (clips_base / video_id).resolve()
+    if not clip_out_dir.is_relative_to(clips_base):
+        raise ValueError("Resolved clip output directory escapes output_dir root")
     clip_out_dir.mkdir(parents=True, exist_ok=True)
 
     await clips_update_status(clip_db_id, "rendering")

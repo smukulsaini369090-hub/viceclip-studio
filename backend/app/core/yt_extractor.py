@@ -85,16 +85,37 @@ _YT_ID_RE = re.compile(
 _BARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
+_YT_ALLOWED_HOSTS = {"youtube.com", "youtu.be", "youtube-nocookie.com"}
+
+
+def _is_youtube_hostname(host: str) -> bool:
+    clean = (host or "").strip().lower().rstrip(".")
+    return any(clean == dom or clean.endswith(f".{dom}") for dom in _YT_ALLOWED_HOSTS)
+
+
 def normalize_video_id(url_or_id: str) -> str:
     """
     Extract the 11-character YouTube video ID from any URL variant,
     or return the string as-is if it already looks like a bare ID.
 
-    Raises ``ValueError`` if no valid ID can be found.
+    Raises ``ValueError`` if no valid ID can be found or hostname is not YouTube.
     """
+    from urllib.parse import urlparse
+
     url_or_id = url_or_id.strip()
+    if not url_or_id or len(url_or_id) > 2048:
+        raise ValueError("Empty or oversized YouTube URL")
     if _BARE_ID_RE.match(url_or_id):
         return url_or_id
+
+    candidate = url_or_id
+    if "://" not in candidate and ("/" in candidate or "." in candidate):
+        candidate = f"https://{candidate}"
+    if "://" in candidate:
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() not in ("http", "https") or not _is_youtube_hostname(parsed.hostname or ""):
+            raise ValueError(f"URL must point to a valid youtube.com or youtu.be host: {url_or_id!r}")
+
     m = _YT_ID_RE.search(url_or_id)
     if m:
         return m.group("id")

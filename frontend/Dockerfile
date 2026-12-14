@@ -11,7 +11,9 @@ COPY frontend/package*.json ./
 RUN npm ci
 
 COPY frontend/ ./
-RUN npm run build
+RUN npm run build && chown -R node:node /app/frontend
+
+USER node
 
 EXPOSE 3000
 CMD ["npm", "run", "start"]

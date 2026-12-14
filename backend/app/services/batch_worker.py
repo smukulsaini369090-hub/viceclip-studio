@@ -86,12 +86,13 @@ async def _process_single_job(job: dict) -> None:
 
     except Exception as exc:
         logger.exception("Batch worker failed on Job #%d: %s", job_id, exc)
+        safe_err = f"{type(exc).__name__}: Batch job failed. Check server logs for details."
         await job_update_status(
             job_id,
             "failed",
             stage="Error",
             progress=0.0,
-            error=str(exc),
+            error=safe_err,
         )
 
 

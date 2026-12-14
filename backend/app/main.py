@@ -61,6 +61,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "Hardware: NVENC=%s, CUDA=%s, Device=%s, Encoder=%s",
         caps["nvenc"], caps["cuda"], caps["cuda_device"], caps["encoder"]
     )
+    if cfg.resolved_worker_mode == "cloud" and not (cfg.worker_access_token or "").strip():
+        logger.warning(
+            "[SECURITY] WORKER_MODE=cloud is running without WORKER_ACCESS_TOKEN; "
+            "configure WORKER_ACCESS_TOKEN before exposing this endpoint publicly."
+        )
 
     # 2. Initialize Database & Tables
     await get_db()
@@ -90,15 +95,31 @@ app = FastAPI(
 
 
 @app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next):
+    """Apply baseline defensive HTTP headers to API and static responses."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    return response
+
+
+@app.middleware("http")
 async def _optional_worker_token_guard(request: Request, call_next):
     """
     When WORKER_ACCESS_TOKEN is configured (shared cloud worker deployments), protect
-    `/api/*` mutation/read routes while keeping health/status checks and CORS preflight open.
+    `/api/*`, `/output/*`, and `/cache/*` while keeping health/status checks and CORS preflight open.
     """
     if request.method == "OPTIONS":
         return await call_next(request)
     path = request.url.path
-    if path.startswith("/api/") and path not in ("/api/health", "/api/status"):
+    is_protected = (
+        (path.startswith("/api/") and path not in ("/api/health", "/api/status"))
+        or path.startswith("/output/")
+        or path.startswith("/cache/")
+    )
+    if is_protected:
         expected = (get_settings().worker_access_token or "").strip()
         if expected:
             auth_hdr = request.headers.get("authorization", "")
@@ -116,14 +137,14 @@ async def _optional_worker_token_guard(request: Request, call_next):
     return await call_next(request)
 
 
-# CORS: Allow local Next.js frontend, local networks, configurable origins, and Vercel deployments
+# CORS: Allow local Studio origins, explicit CORS_ORIGINS, and verified ViceClip Vercel previews only
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().allowed_cors_origins,
-    allow_origin_regex=r"https://.*\.vercel\.app",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origin_regex=r"^https://viceclip-studio(?:-[a-z0-9-]+)?\.vercel\.app$",
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Worker-Token", "Range", "Accept"],
     expose_headers=["Content-Disposition", "Content-Length", "Content-Range"],
 )
 
