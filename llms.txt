@@ -1,0 +1,46 @@
+# viceclip-studio
+
+> Local-first AI viral video clipping studio converting long-form YouTube videos and MP4s into 60fps 1080x1920 Shorts/TikToks inside a strict 6 GB NVIDIA VRAM budget at $0 cloud cost. Combines a FastAPI + CUDA/FFmpeg NVENC Python backend, a Next.js 14 Studio frontend, a Windows per-user C# installer, and optional Modal/Docker GPU workers.
+
+## Core Architecture & Logic
+- **Pass 1–2 Analysis & Ranking:** `run_analysis_pipeline()` (`backend/app/services/pipeline.py`) coordinates `yt_extractor`, `transcriber` (CUDA `faster-whisper`), `signal_analyzer` (audio transients + optical flow + YouTube heatmap convergence), and `gemini_brain` (`run_viral_brain_api()`, with zero-key `heuristic_clips` fallback).
+- **Sequential 6 GB VRAM Governor:** `VRAMManager` (`vram_manager.py`) isolates heavy ML stages (`GPUStage`, `flush_gpu_memory()`, `unload_ollama_models()`) so Whisper, Demucs, and NVENC never collide on 6 GB RTX 3050 GPUs.
+- **Pass 3–4 Framing & NVENC Export:** `run_render_pipeline()` combines `framing_engine` (facecam vs gameplay split layout), `dead_air`, `ass_captions`, `commentary_engine`, and `nvenc_renderer` (`h264_nvenc` with automatic `libx264` CPU fallback and 2-pass audio normalization) behind FastAPI (`backend/app/main.py`) + SSE telemetry (`frontend/src/lib/sse.ts`).
+
+## Key Files Index
+- [backend/app/config.py](backend/app/config.py): `ViceClipSettings`, `get_settings()`, and `check_ffmpeg_available()`, `check_nvenc_available()`, `check_cuda_available()`, `get_vram_total_mb()`.
+- [backend/app/main.py](backend/app/main.py): FastAPI `lifespan`, `_security_headers_middleware`, `_optional_worker_token_guard`, `health_check`, router wiring (`/api/analysis`, `/api/render`, `/api/batch`, `/api/vault`, `/api/telemetry`), and single-port static WebUI serving.
+- [backend/app/services/pipeline.py](backend/app/services/pipeline.py): `run_analysis_pipeline()` and `run_render_pipeline()` end-to-end orchestrators with SSE event streaming.
+- [backend/app/core/vram_manager.py](backend/app/core/vram_manager.py): `VRAMManager`, `GPUStage`, `flush_gpu_memory()`, and `is_cuda_oom_error()`.
+- [backend/app/core/signal_analyzer.py](backend/app/core/signal_analyzer.py): `analyse_signals()`, `detect_audio_spikes()`, and `detect_visual_spikes()`.
+- [backend/app/core/gemini_brain.py](backend/app/core/gemini_brain.py): `run_viral_brain_api()`, `run_commentary_api()`, `sanitise_gemini_json()`, and `parse_viral_brain_response()`.
+- [backend/app/core/framing_engine.py](backend/app/core/framing_engine.py): `detect_facecam_sync()`, `compute_dynamic_camera_track_sync()`, and 9:16 split/crop `FramingLayout` planning.
+- [backend/app/core/nvenc_renderer.py](backend/app/core/nvenc_renderer.py): `_build_pre_trim_stage()`, `_build_video_fx_and_bar_stage()`, `_build_audio_trim_stage()`, `_build_encoder_args()`, and `extract_cover_thumbnail_sync()`.
+- [frontend/package.json](frontend/package.json): Next.js `14.2.18` + React 18 Studio UI, Biome, and Vitest test scripts (paired with strict CSP & HSTS headers in `frontend/next.config.js`).
+- [deploy/modal_app.py](deploy/modal_app.py): Serverless NVIDIA T4 GPU cloud worker entrypoint for Vercel frontend pairing.
+- [installer/ViceClipSetup.cs](installer/ViceClipSetup.cs): Windows per-user `.exe` setup wizard & single-port launcher (`ViceClipLauncher.cs`).
+
+## Exact Setup & Execution Commands
+```powershell
+# Windows (PowerShell)
+git clone https://github.com/smukulsaini369090-hub/viceclip-studio.git
+cd viceclip-studio
+Copy-Item .env.example .env
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
+.\start.bat
+```
+
+```bash
+# macOS / Linux (Bash / Zsh)
+git clone https://github.com/smukulsaini369090-hub/viceclip-studio.git
+cd viceclip-studio
+cp .env.example .env
+chmod +x setup.sh start.sh
+./setup.sh
+./start.sh
+```
+
+```bash
+# Docker CPU Fallback (or `docker compose up --build -d` for NVIDIA GPU)
+DOCKER_BASE_IMAGE=python:3.12-slim DOCKER_TORCH_INDEX=https://download.pytorch.org/whl/cpu WHISPER_DEVICE=cpu WHISPER_COMPUTE_TYPE=int8 docker compose up --build -d
+```

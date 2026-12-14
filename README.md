@@ -90,53 +90,74 @@ Most cloud-based AI clippers (such as OpusClip, Klap, or Munch) charge **$20 to 
 
 ---
 
-## 🚀 Quick Start: 2 Ways to Use ViceClip Studio
+## 🚀 Quick Start & OS Setup Guide
+
+> **AI & Crawler Index:** See [`llms.txt`](llms.txt) for a structured summary, key Python/Next.js symbols, and exact commands.
 
 ### Option 1: Browser-Only Cloud Mode (Any Device — Zero Local Install)
-Open your hosted Vercel / web app URL directly in any browser and connect a remote GPU/CPU worker once:
-1. Deploy the worker to **Modal (Serverless NVIDIA T4 GPU)**, **Docker GPU/CPU**, or **Render** — see [DEPLOY.md](DEPLOY.md) for copy-paste deployment commands.
-2. Open the Studio in your browser, paste your worker URL (or open `?worker=https://your-worker-url`), and optionally enter your `WORKER_ACCESS_TOKEN`.
-3. Paste any YouTube link and render Shorts straight from your browser.
+Open [`viceclip-studio.vercel.app`](https://viceclip-studio.vercel.app/) directly in any browser and connect a remote GPU/CPU worker once:
+1. Deploy the worker to **Modal (Serverless NVIDIA T4 GPU)**, **Docker GPU/CPU**, or **Render** — see [DEPLOY.md](DEPLOY.md) for deployment commands.
+2. Open the Studio in your browser, paste your worker URL (or open `?worker=https://your-worker-url`), and enter `WORKER_ACCESS_TOKEN` if enabled.
 
----
+### Option 2: Windows 10 / 11 (1-Click `.exe` or PowerShell Source Setup)
 
-### Option 2: 1-Click Universal Local PC Mode (Windows / macOS / Linux)
-Runs 100% locally on your own laptop/PC (automatically uses **NVIDIA CUDA + `h264_nvenc`** if present, or **CPU `int8` + `libx264`** cleanly on laptops without a dedicated GPU).
+**End Users (No Python/Node setup required):** Download **`ViceClip-Studio-Setup.exe`** from [GitHub Releases](https://github.com/smukulsaini369090-hub/viceclip-studio/releases/latest/download/ViceClip-Studio-Setup.exe) and run it (installs per-user to `%LocalAppData%\ViceClip-Studio` with prebuilt single-port UI at `http://127.0.0.1:8000`).
 
-#### Windows 10 / 11 (1-Click `.exe` Application Installer — Recommended)
-1. Download **`ViceClip-Studio-Setup.exe`** from [GitHub Releases](https://github.com/smukulsaini369090-hub/viceclip-studio/releases/latest/download/ViceClip-Studio-Setup.exe).
-2. Double-click **`ViceClip-Studio-Setup.exe`** and click **Install & Start ViceClip Studio**:
-   - **Pre-built Single-Port Studio UI:** Bundled right inside the installer — **no Node.js installation or frontend build required** on your PC (`http://127.0.0.1:8000` serves everything).
-   - Installs cleanly into `%LocalAppData%\ViceClip-Studio` (zero admin prompts), auto-installs Python 3.12, FFmpeg, and GPU CUDA or CPU PyTorch, adds Desktop & Start Menu shortcuts, and launches **`ViceClipStudio.exe`** automatically.
-3. *Or from source:* double-click **`setup.bat`** then **`start.bat`**.
+**Developers (PowerShell from source):**
+```powershell
+git clone https://github.com/smukulsaini369090-hub/viceclip-studio.git
+cd viceclip-studio
 
-#### macOS / Linux
+# Configure optional environment settings (leave GEMINI_API_KEY blank for 100% free heuristic mode)
+Copy-Item .env.example .env
+
+# Option A: Automated 1-click installer + launcher (sets up .venv, CUDA/CPU PyTorch, FFmpeg, Deno & frontend)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
+.\start.bat
+
+# Option B: Manual backend + frontend start
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+npm --prefix frontend install
+$env:PYTHONPATH = "backend"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+# In a second PowerShell terminal (when not using prebuilt backend/webui):
+npm --prefix frontend run dev
+```
+
+### Option 3: macOS / Linux (Bash / Zsh)
 ```bash
+git clone https://github.com/smukulsaini369090-hub/viceclip-studio.git
+cd viceclip-studio
+
+cp .env.example .env
+
+# 1-Click setup & launch (uses Homebrew on macOS or apt-get on Ubuntu/Debian)
 chmod +x setup.sh start.sh
 ./setup.sh
 ./start.sh
 ```
 
-> **Maintainer Tip:** Build standalone Windows binaries (including pre-exported `backend/webui/`) locally with `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build_windows_exe.ps1` (`dist/ViceClip-Studio-Setup.exe`, `dist/ViceClipStudio.exe`, and `dist/ViceClip-Studio-Portable.zip`).
+### Option 4: Docker (GPU or CPU)
+```bash
+# GPU Host (NVIDIA Container Toolkit)
+docker compose up --build -d
+
+# CPU-only Host (libx264 + Whisper int8)
+DOCKER_BASE_IMAGE=python:3.12-slim DOCKER_TORCH_INDEX=https://download.pytorch.org/whl/cpu WHISPER_DEVICE=cpu WHISPER_COMPUTE_TYPE=int8 docker compose up --build -d
+```
+
+> **Maintainer Tip:** Build standalone Windows binaries (`dist/ViceClip-Studio-Setup.exe`, `dist/ViceClipStudio.exe`, and `dist/ViceClip-Studio-Portable.zip`) locally via `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_windows_exe.ps1`.
 
 ---
 
-## 🔑 AI Modes: Free vs API
+## ⚙️ Configuration & AI Modes (`.env`)
 
-ViceClip Studio supports two operational modes:
-
-### 1. 100% Free Offline Heuristic Mode (No API Key Required)
-Leave `GEMINI_API_KEY=` blank in `.env`.
-The pipeline uses its built-in **Multi-Modal Signal Convergence Engine** to detect viral peaks directly from audio spikes, video motion, and YouTube audience retention heatmaps.
-
-### 2. Auto Gemini Viral Brain Mode (Recommended)
-Get a free API key from [Google AI Studio](https://aistudio.google.com/) and paste it into `.env`:
-```env
-GEMINI_API_KEY=AIzaSy...
-GEMINI_FAST_MODEL=gemini-3.5-flash-lite
-GEMINI_DEEP_MODEL=gemini-3.5-flash-lite
-```
-The Viral Brain will score and rank candidate clips with deep semantic reasoning, generating high-conversion title hooks and curiosity banners.
+Copy `.env.example` to `.env` (never commit `.env` or cookie files):
+- **Free Offline Heuristic Mode:** Leave `GEMINI_API_KEY=` blank. Multi-modal signal convergence scores clips using audio transients, optical flow, and YouTube heatmap peaks.
+- **Gemini Viral Brain Mode:** Set `GEMINI_API_KEY=your_key` (`GEMINI_FAST_MODEL=gemini-3.5-flash-lite`, `GEMINI_DEEP_MODEL=gemini-3.5-flash-lite`).
+- **GPU vs CPU Tuning:** `WHISPER_DEVICE=cuda` / `cpu`, `WHISPER_COMPUTE_TYPE=int8_float16` / `int8`, `WHISPER_MODEL_SIZE=small`, `NVENC_PRESET=p4`, `NVENC_CQ=19`, `TARGET_FPS=60`.
+- **Cloud Worker Security:** When running remotely (`WORKER_MODE=cloud` or `BACKEND_HOST=0.0.0.0`), set `WORKER_ACCESS_TOKEN` and `CORS_ORIGINS` (`vercel.app` origin).
 
 ---
 
@@ -144,35 +165,51 @@ The Viral Brain will score and rank candidate clips with deep semantic reasoning
 
 ## 📁 Project Structure
 
-```
+```text
 ViceClip-Studio/
 ├── backend/
 │   ├── app/
-│   │   ├── api/               # FastAPI endpoints (analysis, render, batch, vault, telemetry)
-│   │   ├── core/              # AI engines (Whisper, Gemini Brain, Heuristics, NVENC Renderer)
-│   │   ├── db/                # Async SQLite Smart Cache & Models
-│   │   ├── services/          # Multi-stage rendering pipeline & batch worker
-│   │   ├── config.py          # Dynamic hardware & path resolution
-│   │   └── main.py            # FastAPI application factory
-│   └── scripts/
-│       ├── smoke_test.py      # Diagnostic hardware & NVENC verification suite
-│       └── verify_api.py      # Automated contract & endpoint audit
+│   │   ├── api/               # FastAPI routers (analysis, render, batch, vault, telemetry, system)
+│   │   ├── core/              # AI & media engines (vram_manager, transcriber, signal_analyzer, scene_cuts, framing_engine, gemini_brain, nvenc_renderer, dead_air, ass_captions, commentary_engine)
+│   │   ├── db/                # Async SQLite Smart Cache & SQLAlchemy/aiosqlite models (database.py, models.py)
+│   │   ├── services/          # Multi-stage orchestration (pipeline.py) & background queue (batch_worker.py)
+│   │   ├── config.py          # ViceClipSettings, GPU/CUDA/NVENC/FFmpeg hardware probing
+│   │   └── main.py            # FastAPI server factory, security headers middleware & optional single-port WebUI mount
+│   ├── scripts/               # Diagnostics & tests (smoke_test.py, verify_api.py, audit_repo.py)
+│   ├── tests/                 # Pytest suites (VRAM manager, NVENC fallback, scene cuts, security hardening)
+│   ├── Dockerfile             # Container build for GPU/CPU worker deployment
+│   └── requirements.txt       # Python backend dependencies
 ├── frontend/
 │   ├── src/
 │   │   ├── app/               # Next.js 14 App Router (Studio UI & layouts)
-│   │   ├── components/        # Interactive components (Canvas, Cards, Drawers, Modals)
-│   │   └── lib/               # Typed API client & telemetry SSE hooks
-│   └── package.json
-├── assets/                    # Royalty-free SFX & synthwave background music loops
-├── setup.bat                  # 1-click Windows installer
-├── setup.ps1                  # PowerShell installation logic
-├── start.bat                  # 1-click studio launcher
-├── .env.example               # Environment variables template
-└── .gitignore                 # GitHub-safe repository exclusions
+│   │   ├── components/        # Interactive UI (OverviewLanding, StudioWorkspace, HeatmapTimeline, UploadKitDrawer, Modals)
+│   │   └── lib/               # Typed REST API client, SSE telemetry hooks & remote worker URL config
+│   └── package.json           # Next.js 14.2.18, React 18, Biome, Vitest
+├── installer/                 # C# Windows desktop launcher & per-user setup wizard (ViceClipSetup.cs, ViceClipLauncher.cs)
+├── deploy/                    # Serverless Modal T4 GPU deployment entrypoint (modal_app.py)
+├── assets/                    # Royalty-free SFX & synthwave background audio loops
+├── scripts/                   # Release tooling (build_windows_exe.ps1, build_portable.ps1)
+├── docker-compose.yml         # Local/VM Docker GPU deployment definition
+├── DEPLOY.md                  # Cloud Worker + 1-Click PC deployment instructions
+├── setup.bat / setup.ps1 / setup.sh  # OS automated environment installers
+├── start.bat / start.sh              # OS launchers (FastAPI :8000 + Next.js :3000 or single-port UI)
+├── .env.example               # Safe environment variable template (never commit .env)
+├── llms.txt                   # llmstxt.org structured specification and symbol index for AI crawlers
+└── .gitignore                 # Excludes .env, cookies.txt, cache/, output/, .venv/, node_modules/ & weights
 ```
 
 ---
-https://viceclip-studio.vercel.app/  
+
+## 🛠️ Troubleshooting
+
+- **CUDA Out of Memory on 4–6 GB GPUs:** `VRAMManager` stages Whisper, Demucs, and NVENC sequentially (`flush_gpu_memory()`). If background apps consume VRAM, set `WHISPER_MODEL_SIZE=base` or `WHISPER_COMPUTE_TYPE=int8` in `.env`.
+- **`h264_nvenc` / FFmpeg not found:** On systems without NVIDIA NVENC, ViceClip Studio falls back cleanly to software `libx264`. On Windows, `setup.ps1` / `start.bat` auto-discovers WinGet `Gyan.FFmpeg` packages or uses `FFMPEG_PATH` in `.env`.
+- **YouTube `Sign in to confirm you're not a bot`:** Upload or paste a Netscape `cookies.txt` inside Studio UI **Settings -> YouTube Authentication** (stored locally in git-ignored `cache/youtube_cookies.txt`) and ensure `deno` is installed for `yt-dlp`.
+- **Port `8000` or `3000` already in use:** Re-run `start.bat` (auto-clears stale listeners on Windows) or customize `BACKEND_PORT` / `FRONTEND_PORT` in `.env`.
+
+---
+
+**Live Portal:** [`viceclip-studio.vercel.app`](https://viceclip-studio.vercel.app/) · **Tests:** `.\.venv\Scripts\python.exe -m pytest backend\tests` & `npm --prefix frontend test`  
 
 ## 🛡️ License
 
