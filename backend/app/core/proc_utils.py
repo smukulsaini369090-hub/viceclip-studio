@@ -28,6 +28,7 @@ from typing import Any
 logger = logging.getLogger("viceclip.proc_utils")
 
 WIN_CREATE_NO_WINDOW: int = 0x08000000 if sys.platform == "win32" else 0
+WIN_BELOW_NORMAL_PRIORITY_CLASS: int = 0x00004000 if sys.platform == "win32" else 0
 
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_PROCS: set[subprocess.Popen[Any]] = set()
@@ -249,12 +250,15 @@ def run_subprocess_safe(
     cwd: str | None = None,
     env: dict[str, str] | None = None,
     input_data: str | bytes | None = None,
+    low_priority: bool = False,
 ) -> subprocess.CompletedProcess[Any]:
     """
     Execute a command synchronously with zero console flash, UTF-8 safe decoding,
-    guaranteed process-tree cleanup, and pipe closure on timeout or cancellation.
+    optional polite background priority, guaranteed process-tree cleanup, and pipe
+    closure on timeout or cancellation.
     """
     stdin_mode = subprocess.PIPE if input_data is not None else subprocess.DEVNULL
+    creation_flags = WIN_CREATE_NO_WINDOW | (WIN_BELOW_NORMAL_PRIORITY_CLASS if low_priority else 0)
     popen_kwargs: dict[str, Any] = {
         "stdin": stdin_mode,
         "stdout": subprocess.PIPE,
@@ -263,7 +267,7 @@ def run_subprocess_safe(
         "cwd": cwd,
         "env": env,
         "shell": False,
-        "creationflags": WIN_CREATE_NO_WINDOW,
+        "creationflags": creation_flags,
     }
     if text:
         popen_kwargs["encoding"] = "utf-8"
@@ -272,6 +276,11 @@ def run_subprocess_safe(
         popen_kwargs["start_new_session"] = True
 
     proc = subprocess.Popen(cmd, **popen_kwargs)
+    if low_priority and sys.platform != "win32" and hasattr(os, "setpriority") and hasattr(os, "PRIO_PROCESS"):
+        try:
+            os.setpriority(os.PRIO_PROCESS, proc.pid, 5)
+        except (OSError, PermissionError):
+            pass
     with _ACTIVE_LOCK:
         _ACTIVE_PROCS.add(proc)
 

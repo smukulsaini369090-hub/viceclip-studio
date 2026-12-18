@@ -117,20 +117,29 @@ def _truncate_sync(part_path: Path, size: int) -> None:
 
 @router.get("/capabilities", response_model=LocalCapabilitiesResponse)
 async def get_capabilities() -> LocalCapabilitiesResponse:
-    """Expose local ingest capability flags for frontend UI gating."""
+    """Expose OS-aware local ingest & hardware capability flags for frontend UI gating."""
     cfg = get_settings()
+    caps = cfg.check_capabilities(force_refresh=False)
+    hp = caps.get("hardware_profile") or {}
     return LocalCapabilitiesResponse(
         local_picker_available=cfg.local_picker_available,
         worker_mode=cfg.resolved_worker_mode,
         max_upload_mb=MAX_UPLOAD_BYTES // (1024 * 1024),
         supported_extensions=list(SUPPORTED_LOCAL_EXTENSIONS),
+        os_name=str(caps.get("os_name") or "windows"),
+        picker_label=str(caps.get("picker_label") or "Choose from File Explorer (Instant — No Copy)"),
+        primary_encoder=str(caps.get("encoder") or "libx264"),
+        verified_encoders=list(caps.get("verified_encoders") or ["libx264"]),
+        performance_mode=cfg.performance_mode,  # type: ignore[arg-type]
+        performance_tier=str(hp.get("tier") or "tier_c"),
+        hardware_profile=hp,
     )
 
 
 @router.post("/ingest/local/pick")
 async def pick_local_video_endpoint(request: Request) -> dict:
     """
-    Open the native Windows File Explorer dialog (Zero-Copy Reference Mode).
+    Open the native Windows File Explorer or macOS Finder dialog (Zero-Copy Reference Mode).
     STRICTLY loopback-only, single-instance guarded, and disabled in Cloud/Docker mode.
     """
     global _PICKER_BUSY
@@ -138,23 +147,23 @@ async def pick_local_video_endpoint(request: Request) -> dict:
     if cfg.resolved_worker_mode == "cloud":
         raise HTTPException(
             status_code=403,
-            detail="Native File Explorer picker is disabled in Cloud/Docker mode. Use Drag & Drop chunked upload instead.",
+            detail="Native file picker is disabled in Cloud/Docker mode. Use Drag & Drop chunked upload instead.",
         )
     if not _is_strict_loopback_request(request):
         logger.warning("Blocked non-loopback request to /api/ingest/local/pick from %s", request.client)
         raise HTTPException(
             status_code=403,
-            detail="Native File Explorer picker is restricted strictly to local loopback requests (127.0.0.1).",
+            detail="Native file picker is restricted strictly to local loopback requests (127.0.0.1).",
         )
     if not cfg.local_picker_available:
         raise HTTPException(
             status_code=403,
-            detail="Native File Explorer picker is only available on a local Windows desktop backend.",
+            detail="Native file picker is only available on a local Windows or macOS desktop backend.",
         )
     if _PICKER_BUSY:
         raise HTTPException(
             status_code=409,
-            detail="A File Explorer dialog is already open. Complete or cancel it first.",
+            detail="A file picker dialog is already open. Complete or cancel it first.",
         )
 
     _PICKER_BUSY = True
@@ -163,8 +172,8 @@ async def pick_local_video_endpoint(request: Request) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        logger.exception("Native File Explorer picker failed: %s", exc)
-        raise HTTPException(status_code=500, detail="Could not open Windows File Explorer picker.")
+        logger.exception("Native file picker failed: %s", exc)
+        raise HTTPException(status_code=500, detail="Could not open system file picker.")
     finally:
         _PICKER_BUSY = False
 

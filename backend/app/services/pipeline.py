@@ -246,13 +246,17 @@ async def run_analysis_pipeline(
     await _emit(telemetry_cb, "extracting", "Turbo Fetching Audio", 10.0, "Fetching audio stream & heatmap (zero full-video download)...")
     meta = await extract_audio_and_meta(url, progress_cb=_dl_progress)
 
-    # 2. Overlap Whisper CUDA + Audio Spikes + Bounded Comments concurrently
+    # 2. Overlap Whisper (adaptive backend/device) + Audio Spikes + Bounded Comments concurrently
+    hp = get_settings().hardware_profile_dict
+    w_label = "Whisper CUDA" if hp.get("whisper_device") == "cuda" else (
+        "MLX Whisper" if hp.get("whisper_backend") == "mlx-whisper" else "Whisper CPU int8"
+    )
     await _emit(
         telemetry_cb,
         "whisper_gpu",
-        "Whisper CUDA + Signal Analysis",
+        f"{w_label} + Signal Analysis",
         28.0,
-        "Transcribing audio on GPU while scanning audio spikes & top comments...",
+        f"Transcribing audio ({hp.get('whisper_model_size', 'small')}) while scanning audio spikes & top comments...",
     )
     transcript, audio_spikes, comments = await asyncio.gather(
         transcribe_audio(meta["audio_path"], use_whisperx=opts.enable_whisperx),
@@ -433,13 +437,17 @@ async def run_local_analysis_pipeline(
         ),
     )
 
-    # Run Whisper (skipped if silent video), audio spikes, and visual velocity spikes concurrently
+    # Pass 1 on local video: hardware-adaptive telemetry label
+    hp_local = cfg.hardware_profile_dict
+    w_local_lbl = "Whisper CUDA" if hp_local.get("whisper_device") == "cuda" else (
+        "MLX Whisper" if hp_local.get("whisper_backend") == "mlx-whisper" else "Whisper CPU int8"
+    )
     await _emit(
         telemetry_cb,
         "whisper_gpu",
-        "Whisper CUDA + Signal Analysis" if has_real_audio else "Visual Action Analysis (Silent Video)",
+        f"{w_local_lbl} + Signal Analysis" if has_real_audio else "Visual Action Analysis (Silent Video)",
         35.0,
-        "Transcribing local audio & scanning audio/visual excitement spikes..."
+        f"Transcribing local audio ({hp_local.get('whisper_model_size', 'small')}) & scanning audio/visual excitement spikes..."
         if has_real_audio
         else "No audio track detected — scanning visual motion spikes...",
     )
@@ -653,7 +661,10 @@ async def run_render_pipeline(
             audio_mode = str(cached.get("audio_track_mode") or "auto_mix")
             slice_loop = asyncio.get_running_loop()
 
-            if cfg.nvenc_ok:
+            from app.core.video_encoder import is_hardware_encoder
+
+            use_hw_enc = is_hardware_encoder(cfg.encoder)
+            if use_hw_enc:
                 async with get_vram_manager().acquire_gpu(GPUStage.NVENC_RENDER):
                     slice_data = await slice_loop.run_in_executor(
                         None,
@@ -907,10 +918,26 @@ async def run_render_pipeline(
         else:
             audio_rel_start = 0.0
 
-        # 3. Stage B: Optional Demucs Copyright Stem Separation
+        # 3. Stage B: Optional Demucs Copyright Stem Separation (or lightweight FFmpeg shield on low-spec hosts)
         if opts.enable_demucs:
-            await _emit(telemetry_cb, "demucs_gpu", "Demucs Stem Separation", 34.0, "Isolating clean vocal/SFX stems and stripping copyrighted music...")
-            current_audio = await process_copyright_shield(current_audio, str(clip_out_dir))
+            hp = cfg.hardware_profile_dict
+            if hp.get("audio_shield_mode") == "lightweight_ffmpeg":
+                await _emit(
+                    telemetry_cb,
+                    "demucs_gpu",
+                    "Audio Vocal Shield",
+                    34.0,
+                    "Running lightweight vocal EQ shield (safe mode) — opting into Demucs stem separation...",
+                )
+            else:
+                await _emit(
+                    telemetry_cb,
+                    "demucs_gpu",
+                    "Demucs Stem Separation",
+                    34.0,
+                    "Isolating clean vocal/SFX stems and stripping copyrighted music...",
+                )
+            current_audio = await process_copyright_shield(current_audio, str(clip_out_dir), force_demucs=True)
 
         # 4. Stage C: Transformative Commentary Voiceover (before unified -14 LUFS mastering)
         if opts.enable_commentary:
@@ -1029,7 +1056,14 @@ async def run_render_pipeline(
                 clip_duration_sec=current_duration,
             )
 
-        await _emit(telemetry_cb, "nvenc_render", "NVENC GPU Rendering", 92.0, "Encoding single-pass 1080x1920 MP4 via h264_nvenc...")
+        enc_label = cfg.encoder
+        await _emit(
+            telemetry_cb,
+            "nvenc_render",
+            f"Rendering ({enc_label})",
+            92.0,
+            f"Encoding single-pass 1080x1920 MP4 via {enc_label}...",
+        )
 
         try:
             upload_kit_data = json.loads(target_clip.get("upload_kit_json") or "{}")
@@ -1113,6 +1147,7 @@ async def run_render_pipeline(
             f"{clip_id}_slice.mp4",
             f"{clip_id}_slice.m4a",
             f"{clip_id}_active_audio.m4a",
+            f"{clip_id}_active_audio_shield_lite.m4a",
             f"{clip_id}_commentary_voice.wav",
             f"{clip_id}_commentary_voice.mp3",
             f"{clip_id}_commentary_mixed.m4a",

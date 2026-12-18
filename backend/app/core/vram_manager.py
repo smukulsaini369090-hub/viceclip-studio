@@ -138,7 +138,7 @@ def unload_ollama_models(
 
 
 def flush_gpu_memory(*, unload_ollama: bool = True) -> None:
-    """Force-flush GPU memory via PyTorch, Python GC, and optional Ollama unload."""
+    """Force-flush GPU memory (NVIDIA CUDA / Apple MPS), Python GC, and optional Ollama unload."""
     gc.collect()
     if unload_ollama:
         unload_ollama_models()
@@ -149,8 +149,13 @@ def flush_gpu_memory(*, unload_ollama: bool = True) -> None:
             torch.cuda.empty_cache()
             torch.cuda.synchronize()
             logger.debug("torch.cuda.empty_cache() + synchronize() done")
+        mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+        mps_mod = getattr(torch, "mps", None)
+        if mps_backend is not None and mps_backend.is_available() and mps_mod is not None:
+            mps_mod.empty_cache()
+            logger.debug("torch.mps.empty_cache() done")
     except Exception as exc:
-        logger.debug("CUDA flush skipped: %s", exc)
+        logger.debug("GPU cache flush skipped: %s", exc)
 
 
 def _probe_vram_usage_mb_raw() -> tuple[int, int]:
@@ -247,7 +252,7 @@ class VRAMManager:
         self._current_stage: GPUStage = GPUStage.IDLE
         self._stage_start_time: float = 0.0
         self._listeners: list[asyncio.Queue[dict]] = []
-        logger.info("VRAMManager singleton initialised (RTX 3050 — 6 GB ceiling)")
+        logger.info("VRAMManager singleton initialised (hardware-adaptive GPU lock)")
 
     def _ensure_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()

@@ -128,11 +128,61 @@ export interface LocalMediaMetadata {
   audio_tracks: LocalAudioTrack[];
 }
 
+export type PerformanceMode = "auto" | "quality" | "balanced" | "eco";
+
+export interface HardwareProfile {
+  os_name: "windows" | "macos" | "linux" | string;
+  platform_raw?: string;
+  arch: string;
+  cpu_model: string;
+  physical_cores: number;
+  logical_cores: number;
+  ram_total_gb: number;
+  ram_available_gb: number;
+  gpu_vendor: "nvidia" | "apple" | "intel" | "amd" | "cpu" | string;
+  gpu_name: string;
+  gpu_adapters?: string[];
+  vram_total_mb: number;
+  vram_free_mb: number;
+  cuda_available: boolean;
+  mps_available: boolean;
+  mlx_whisper_available: boolean;
+  apple_silicon: boolean;
+  vaapi_device?: string | null;
+  verified_encoders: string[];
+  primary_encoder: string;
+  base_tier: string;
+  tier: string;
+  performance_mode: PerformanceMode;
+  whisper_backend: string;
+  whisper_model_size: string;
+  whisper_device: string;
+  whisper_compute_type: string;
+  whisper_cpu_threads: number;
+  whisper_beam_size: number;
+  audio_shield_mode: string;
+  demucs_device: string;
+  max_fps: number;
+  smart_30fps_cap: boolean;
+  safe_cpu_threads: number;
+  low_priority_workers: boolean;
+  badge_label: string;
+  tier_reason: string;
+  picker_label: string;
+}
+
 export interface LocalCapabilities {
   local_picker_available: boolean;
   worker_mode: string;
   max_upload_mb: number;
   supported_extensions: string[];
+  os_name?: string;
+  picker_label?: string;
+  primary_encoder?: string;
+  verified_encoders?: string[];
+  performance_mode?: PerformanceMode;
+  performance_tier?: string;
+  hardware_profile?: HardwareProfile;
 }
 
 export interface LocalSelection {
@@ -182,11 +232,17 @@ export interface SystemStatus {
   cuda_device?: string | null;
   vram_total_mb: number;
   encoder: string;
+  verified_encoders?: string[];
   python_version: string;
   workspace_dir: string;
   worker_mode?: string;
   auth_required?: boolean;
   local_picker_available?: boolean;
+  os_name?: string;
+  picker_label?: string;
+  performance_mode?: PerformanceMode;
+  performance_tier?: string;
+  hardware_profile?: HardwareProfile;
 }
 
 export interface GeminiTestResult {
@@ -205,6 +261,7 @@ export interface SettingsResponse {
   nvenc_preset: string;
   target_fps: number;
   caption_theme: string;
+  performance_mode?: PerformanceMode;
   output_dir: string;
   youtube_cookies_set?: boolean;
   youtube_cookies_browser?: string;

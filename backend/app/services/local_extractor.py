@@ -723,8 +723,41 @@ def build_local_heatmap_from_signals(
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# LOOPBACK-ONLY WINDOWS NATIVE FILE EXPLORER PICKER
+# LOOPBACK-ONLY NATIVE FILE PICKERS (WINDOWS EXPLORER + macOS FINDER)
 # ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _build_macos_finder_command() -> list[str]:
+    """Build non-blocking `osascript` command opening native macOS Finder file dialog."""
+    ext_list = ", ".join(f'"{ext.lstrip(".")}"' for ext in SUPPORTED_LOCAL_EXTENSIONS)
+    script = (
+        'tell application "System Events"\n'
+        "  activate\n"
+        f'  set chosenFile to choose file with prompt "Select a video for ViceClip Studio" of type {{{ext_list}}}\n'
+        "  return POSIX path of chosenFile\n"
+        "end tell"
+    )
+    osascript_bin = shutil.which("osascript") or "/usr/bin/osascript"
+    return [osascript_bin, "-e", script]
+
+
+def _open_macos_file_dialog_sync() -> Optional[str]:
+    """
+    Open native macOS Finder file chooser via `osascript`.
+    Returns selected UTF-8 POSIX path or None if user cancelled (AppleScript error -128).
+    """
+    if sys.platform != "darwin":
+        raise RuntimeError("Native Finder picker is only available on macOS desktop")
+    cmd = _build_macos_finder_command()
+    res = run_subprocess_safe(cmd, timeout=300)
+    if res.returncode != 0:
+        err_text = (res.stderr or "").strip()
+        if "-128" in err_text or "user canceled" in err_text.lower() or "user cancelled" in err_text.lower():
+            return None
+        raise RuntimeError(f"Finder picker dialog failed: {err_text}")
+    chosen = (res.stdout or "").strip()
+    return chosen or None
+
 
 def _open_windows_file_dialog_sync() -> Optional[str]:
     """
@@ -767,9 +800,14 @@ def _open_windows_file_dialog_sync() -> Optional[str]:
 
 
 async def pick_local_video_native() -> Optional[SelectionEntry]:
-    """Open native Windows File Explorer dialog and register validated selection token."""
+    """Open native Windows File Explorer or macOS Finder dialog and register validated selection token."""
     loop = asyncio.get_running_loop()
-    selected_path = await loop.run_in_executor(None, _open_windows_file_dialog_sync)
+    if sys.platform == "darwin":
+        selected_path = await loop.run_in_executor(None, _open_macos_file_dialog_sync)
+    elif sys.platform == "win32":
+        selected_path = await loop.run_in_executor(None, _open_windows_file_dialog_sync)
+    else:
+        raise RuntimeError("Native file picker is only available on Windows or macOS desktop")
     if not selected_path:
         return None
 

@@ -47,11 +47,11 @@ class SlicedClip:
     total_slice_duration_sec: float  # full slice duration including pre/post roll
 
 
-def _run_cmd(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
-    """Execute subprocess synchronously without opening console windows on Windows."""
+def _run_cmd(cmd: list[str], timeout: int = 60, *, low_priority: bool = True) -> subprocess.CompletedProcess:
+    """Execute subprocess silently with polite priority and process-tree cleanup."""
     from app.core.proc_utils import run_subprocess_safe
 
-    return run_subprocess_safe(cmd, timeout=timeout)
+    return run_subprocess_safe(cmd, timeout=timeout, low_priority=low_priority)
 
 
 def slice_clip_sync(
@@ -325,8 +325,14 @@ def slice_local_clip_sync(
     relative_start = actual_pre_roll
     relative_end = relative_start + target_duration
 
-    # VFR -> CFR conversion target (zero A/V desync in Pass 4)
-    cfr_fps = 60 if src_fps >= 50.0 else 30
+    # VFR -> CFR conversion target honoring host HardwareProfile FPS budget
+    hp = settings.hardware_profile_dict
+    profile_max_fps = int(hp.get("max_fps") or 60)
+    smart_30_cap = bool(hp.get("smart_30fps_cap", False))
+    if smart_30_cap and src_fps < 55.0:
+        cfr_fps = 30
+    else:
+        cfr_fps = 60 if (src_fps >= 50.0 and profile_max_fps >= 60) else 30
 
     # Build video normalization filters: CFR lock + non-square SAR fix + >1080p scale + 10-bit HDR->8-bit SDR BT.709
     vf_parts = [f"fps={cfr_fps}"]
@@ -353,19 +359,42 @@ def slice_local_clip_sync(
     tmp_video_path = sliced_video_path.with_name(f".{sliced_video_path.name}.tmp.mp4")
     tmp_audio_path = sliced_audio_path.with_name(f".{sliced_audio_path.name}.tmp.m4a")
 
-    encoders_to_try = ["h264_nvenc", "libx264"] if (use_nvenc and settings.nvenc_ok) else ["libx264"]
+    from app.core.video_encoder import (
+        build_encoder_args,
+        build_encoder_filter_suffix,
+        build_encoder_ladder,
+        build_vaapi_pre_input_args,
+    )
+
+    verified = settings.verified_encoders
+    safe_threads = int(hp.get("safe_cpu_threads") or 0)
+    vaapi_dev = hp.get("vaapi_device")
+    if use_nvenc:
+        encoders_to_try = build_encoder_ladder(settings.encoder, verified)
+    else:
+        encoders_to_try = ["libx264"]
+
     sliced_video_ok = False
     last_err = ""
     try:
         for enc in encoders_to_try:
-            enc_args = (
-                ["-c:v", "h264_nvenc", "-preset", "p3", "-rc", "vbr", "-cq", "19", "-pix_fmt", "yuv420p"]
-                if enc == "h264_nvenc"
-                else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
+            enc_args = build_encoder_args(
+                enc,
+                cfr_fps,
+                performance_mode=settings.performance_mode,
+                nvenc_preset=settings.nvenc_preset,
+                nvenc_cq=settings.nvenc_cq,
+                safe_cpu_threads=safe_threads,
+                purpose="slice",
+                include_r_flag=False,
             )
-            for vf_str in vf_candidates:
+            pre_args = build_vaapi_pre_input_args(enc, vaapi_dev)
+            enc_suffix = build_encoder_filter_suffix(enc)
+            for vf_base in vf_candidates:
+                vf_str = f"{vf_base},{enc_suffix}" if enc_suffix else vf_base
                 cmd_video = [
                     ffmpeg_bin, "-y", "-loglevel", "error",
+                    *pre_args,
                     "-ss", f"{slice_start:.3f}",
                     "-i", str(src_path),
                     "-t", f"{slice_duration:.3f}",

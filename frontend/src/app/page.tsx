@@ -79,6 +79,7 @@ export default function StudioPage() {
   const [sourceTab, setSourceTab] = useState<"youtube" | "local">("youtube");
   const [url, setUrl] = useState("");
   const [localPickerAvailable, setLocalPickerAvailable] = useState(false);
+  const [pickerLabel, setPickerLabel] = useState("Choose from File Explorer (Instant — No Copy)");
   const [localSelection, setLocalSelection] = useState<LocalSelection | null>(null);
   const [audioTrackMode, setAudioTrackMode] = useState("auto_mix");
   const [contentPreset, setContentPreset] = useState<ContentPreset>("auto");
@@ -192,6 +193,9 @@ export default function StudioPage() {
             if (typeof res.local_picker_available === "boolean") {
               setLocalPickerAvailable(res.local_picker_available);
             }
+            if (res.picker_label) {
+              setPickerLabel(res.picker_label);
+            }
           }
         })
         .catch(() => {
@@ -204,6 +208,9 @@ export default function StudioPage() {
         .then((caps) => {
           if (active) {
             setLocalPickerAvailable(Boolean(caps.local_picker_available));
+            if (caps.picker_label) {
+              setPickerLabel(caps.picker_label);
+            }
           }
         })
         .catch(() => {
@@ -701,6 +708,7 @@ export default function StudioPage() {
           onAnalyze={handleAnalyze}
           onAnalyzeLocal={handleAnalyzeLocal}
           localPickerAvailable={localPickerAvailable}
+          pickerLabel={pickerLabel}
           localSelection={localSelection}
           setLocalSelection={setLocalSelection}
           audioTrackMode={audioTrackMode}
@@ -832,7 +840,14 @@ export default function StudioPage() {
       )}
 
       {/* Modals & Slide-out Drawers */}
-      <SettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} />
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        onStatusUpdated={(updated) => {
+          setSystemStatus(updated);
+          if (updated.picker_label) setPickerLabel(updated.picker_label);
+        }}
+      />
       <BatchQueueModal isOpen={isBatchOpen} onClose={() => setIsBatchOpen(false)} settings={settings} />
       <RetentionVaultModal isOpen={isVaultOpen} onClose={() => setIsVaultOpen(false)} />
       <SmartCacheSidebar

@@ -36,6 +36,7 @@ const CONTENT_PRESETS: Array<{ value: ContentPreset; label: string; hint: string
 
 interface LocalVideoPanelProps {
   localPickerAvailable: boolean;
+  pickerLabel?: string;
   selection: LocalSelection | null;
   setSelection: (sel: LocalSelection | null) => void;
   audioTrackMode: string;
@@ -75,6 +76,7 @@ function isSupportedVideoFile(fileName: string): boolean {
 
 export const LocalVideoPanel: React.FC<LocalVideoPanelProps> = ({
   localPickerAvailable,
+  pickerLabel = "Choose from File Explorer (Instant — No Copy)",
   selection,
   setSelection,
   audioTrackMode,
@@ -269,12 +271,12 @@ export const LocalVideoPanel: React.FC<LocalVideoPanelProps> = ({
               {isPickingNative ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Opening File Explorer…</span>
+                  <span>{pickerLabel.includes("Finder") ? "Opening Finder…" : "Opening File Explorer…"}</span>
                 </>
               ) : (
                 <>
                   <FolderOpen className="w-4 h-4 shrink-0" />
-                  <span>Choose from File Explorer (Instant — No Copy)</span>
+                  <span>{pickerLabel}</span>
                 </>
               )}
             </button>

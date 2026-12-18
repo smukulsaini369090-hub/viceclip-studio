@@ -31,10 +31,13 @@ jobs:
       - name: Run Ruff critical AST checks
         run: ruff check backend/app backend/scripts --select E9,F63,F7,F82
 
+      - name: Validate macOS shell launcher syntax
+        run: bash -n setup_macos.sh start_macos.command scripts/build_macos_app.sh
+
       - name: Run CPU-safe unit tests
         env:
           PYTHONPATH: backend
-        run: pytest backend/tests/test_yt_extractor_turbo.py backend/tests/test_subprocess_cleanup.py backend/tests/test_commentary_kokoro.py backend/tests/test_nvenc_fallback.py backend/tests/test_transcriber_whisperx.py -v
+        run: pytest backend/tests/test_yt_extractor_turbo.py backend/tests/test_subprocess_cleanup.py backend/tests/test_commentary_kokoro.py backend/tests/test_nvenc_fallback.py backend/tests/test_transcriber_whisperx.py backend/tests/test_hardware_adaptive.py -v
 
   frontend-checks:
     name: Frontend Typecheck, Lint & Build

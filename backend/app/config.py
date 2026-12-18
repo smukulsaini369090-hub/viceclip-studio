@@ -156,6 +156,7 @@ class ViceClipSettings(BaseSettings):
     nvenc_bitrate: str = Field(default="10M")
     target_fps: int = Field(default=60, ge=24, le=120)
     default_caption_theme: str = Field(default="vice_city_neon")
+    performance_mode: str = Field(default="auto", description="auto | quality | balanced | eco")
 
     # ── Whisper ──────────────────────────────────────────────────────────────
     whisper_model_size: str = Field(default="small")
@@ -181,6 +182,9 @@ class ViceClipSettings(BaseSettings):
     _cuda_available: bool = False
     _cuda_device_name: Optional[str] = None
     _vram_total_mb: int = 6144
+    _primary_encoder: str = "libx264"
+    _verified_encoders: list[str] = ["libx264"]
+    _hardware_profile_dict: dict = {}
 
     model_config = {
         "env_file": str(_ENV_FILE_PATH),
@@ -215,35 +219,29 @@ class ViceClipSettings(BaseSettings):
         ]:
             Path(d).mkdir(parents=True, exist_ok=True)
 
-        # Auto-discover FFmpeg if default or unreachable
+        # Auto-discover FFmpeg & companion media binaries across Windows, macOS Homebrew & Linux
+        from app.core.hardware_profile import discover_binary
+
         if not check_ffmpeg_available(self.ffmpeg_path):
-            found = shutil.which("ffmpeg")
+            found = discover_binary("ffmpeg")
             if found and check_ffmpeg_available(found):
                 self.ffmpeg_path = found
-            else:
-                winget = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/WinGet/Packages"
-                if winget.is_dir():
-                    for p in winget.glob("**/ffmpeg.exe"):
-                        if check_ffmpeg_available(str(p)):
-                            self.ffmpeg_path = str(p)
-                            break
-                if not check_ffmpeg_available(self.ffmpeg_path):
-                    for common in [
-                        r"C:\ffmpeg\bin\ffmpeg.exe",
-                        r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-                    ]:
-                        if check_ffmpeg_available(common):
-                            self.ffmpeg_path = common
-                            break
 
-        # If valid FFmpeg binary was discovered, prepend its directory to PATH
+        # Prepend discovered FFmpeg / companion binary dirs to PATH for child subprocesses
+        extra_dirs: list[str] = []
         if check_ffmpeg_available(self.ffmpeg_path):
-            ffmpeg_dir = str(Path(self.ffmpeg_path).resolve().parent)
-            current_path = os.environ.get("PATH", "")
-            if ffmpeg_dir.lower() not in current_path.lower():
-                os.environ["PATH"] = ffmpeg_dir + os.pathsep + current_path
+            extra_dirs.append(str(Path(self.ffmpeg_path).resolve().parent))
+        for helper in ("ffprobe", "deno", "aria2c", "yt-dlp"):
+            helper_bin = discover_binary(helper)
+            if helper_bin:
+                extra_dirs.append(str(Path(helper_bin).resolve().parent))
+        current_path = os.environ.get("PATH", "")
+        for d in extra_dirs:
+            if d and d.lower() not in current_path.lower():
+                current_path = d + os.pathsep + current_path
+        os.environ["PATH"] = current_path
 
-        # Restore persisted non-secret yt-dlp auth metadata & scan hardware once
+        # Restore persisted non-secret user preferences & scan hardware once
         self.load_persisted_ytdlp_auth()
         self.check_capabilities(force_refresh=True)
 
@@ -251,12 +249,28 @@ class ViceClipSettings(BaseSettings):
 
     def check_capabilities(self, force_refresh: bool = False) -> dict:
         """
-        Return hardware capabilities; runs full FFmpeg/NVENC probes once at startup
-        (or when `force_refresh=True`) to avoid spawning NVENC test processes on `/api/status` polls.
+        Return cross-platform hardware capabilities; runs full FFmpeg/encoder `lavfi`
+        probes once at startup (or when `force_refresh=True`) so `/api/status` polls stay instant.
         """
-        import os, shutil
+        import os
+
+        from app.core.hardware_profile import (
+            compute_hardware_profile,
+            collect_raw_hardware_info,
+            discover_binary,
+            get_picker_label_for_os,
+            normalize_os_name,
+        )
 
         if self._capabilities_scanned and not force_refresh:
+            hp = dict(self._hardware_profile_dict) if self._hardware_profile_dict else {}
+            if hp and hp.get("performance_mode") != self.performance_mode:
+                raw_cached = collect_raw_hardware_info(self.ffmpeg_path, force_refresh=False)
+                hp = compute_hardware_profile(raw_cached, performance_mode=self.performance_mode).to_dict()
+                self._hardware_profile_dict = hp
+                self._primary_encoder = str(hp.get("primary_encoder") or self.encoder)
+                self._verified_encoders = list(hp.get("verified_encoders") or ["libx264"])
+            os_name = str(hp.get("os_name") or normalize_os_name(sys.platform))
             return {
                 "ffmpeg": self._ffmpeg_available,
                 "nvenc": self._nvenc_available,
@@ -264,34 +278,46 @@ class ViceClipSettings(BaseSettings):
                 "cuda_device": self._cuda_device_name,
                 "vram_total_mb": self._vram_total_mb,
                 "encoder": self.encoder,
+                "verified_encoders": list(self._verified_encoders),
+                "os_name": os_name,
+                "picker_label": str(hp.get("picker_label") or get_picker_label_for_os(os_name)),
+                "performance_mode": self.performance_mode,
+                "hardware_profile": hp,
             }
 
         self._ffmpeg_available = check_ffmpeg_available(self.ffmpeg_path)
         if not self._ffmpeg_available:
-            found = shutil.which("ffmpeg")
+            found = discover_binary("ffmpeg")
             if found and check_ffmpeg_available(found):
                 self.ffmpeg_path = found
                 self._ffmpeg_available = True
-            else:
-                winget = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/WinGet/Packages"
-                if winget.is_dir():
-                    for p in winget.glob("**/ffmpeg.exe"):
-                        if check_ffmpeg_available(str(p)):
-                            self.ffmpeg_path = str(p)
-                            self._ffmpeg_available = True
-                            break
         if self._ffmpeg_available:
             ffmpeg_dir = str(Path(self.ffmpeg_path).resolve().parent)
             current_path = os.environ.get("PATH", "")
             if ffmpeg_dir.lower() not in current_path.lower():
                 os.environ["PATH"] = ffmpeg_dir + os.pathsep + current_path
 
-        self._nvenc_available = (
-            check_nvenc_available(self.ffmpeg_path) if self._ffmpeg_available else False
-        )
-        self._cuda_available = check_cuda_available()
-        self._cuda_device_name = get_cuda_device_name()
-        self._vram_total_mb = get_vram_total_mb()
+        if self._ffmpeg_available:
+            raw_info = collect_raw_hardware_info(self.ffmpeg_path, force_refresh=force_refresh)
+        else:
+            raw_info = {
+                "os_name": normalize_os_name(sys.platform),
+                "platform_raw": sys.platform,
+                "verified_encoders": ["libx264"],
+                "cuda_available": check_cuda_available(),
+                "gpu_vendor": "nvidia" if check_cuda_available() else "cpu",
+                "gpu_name": get_cuda_device_name() or "CPU Only",
+                "vram_total_mb": get_vram_total_mb() if check_cuda_available() else 0,
+            }
+
+        profile = compute_hardware_profile(raw_info, performance_mode=self.performance_mode)
+        self._hardware_profile_dict = profile.to_dict()
+        self._verified_encoders = list(profile.verified_encoders)
+        self._primary_encoder = profile.primary_encoder
+        self._nvenc_available = "h264_nvenc" in profile.verified_encoders
+        self._cuda_available = bool(profile.cuda_available)
+        self._cuda_device_name = profile.gpu_name if profile.gpu_vendor == "nvidia" else None
+        self._vram_total_mb = int(profile.vram_total_mb)
         self._capabilities_scanned = True
 
         caps = {
@@ -301,9 +327,26 @@ class ViceClipSettings(BaseSettings):
             "cuda_device": self._cuda_device_name,
             "vram_total_mb": self._vram_total_mb,
             "encoder": self.encoder,
+            "verified_encoders": list(self._verified_encoders),
+            "os_name": profile.os_name,
+            "picker_label": profile.picker_label,
+            "performance_mode": self.performance_mode,
+            "hardware_profile": dict(self._hardware_profile_dict),
         }
-        logger.info("VICECLIP STUDIO capabilities: %s", caps)
+        logger.info(
+            "VICECLIP STUDIO capabilities: os=%s tier=%s encoder=%s ladder=%s cuda=%s vram=%dMB",
+            profile.os_name,
+            profile.tier,
+            profile.primary_encoder,
+            profile.verified_encoders,
+            profile.cuda_available,
+            profile.vram_total_mb,
+        )
         return caps
+
+    def refresh_hardware_profile(self, *, force_probe: bool = False) -> dict:
+        """Recompute active `HardwareProfile` immediately after `performance_mode` changes."""
+        return self.check_capabilities(force_refresh=force_probe)
 
     # ── convenience properties ───────────────────────────────────────────────
 
@@ -321,7 +364,21 @@ class ViceClipSettings(BaseSettings):
 
     @property
     def encoder(self) -> str:
+        if self._primary_encoder == "h264_nvenc" and not self._nvenc_available:
+            return "libx264"
+        if self._primary_encoder:
+            return self._primary_encoder
         return "h264_nvenc" if self._nvenc_available else "libx264"
+
+    @property
+    def verified_encoders(self) -> list[str]:
+        return list(self._verified_encoders or [self.encoder, "libx264"])
+
+    @property
+    def hardware_profile_dict(self) -> dict:
+        if not self._hardware_profile_dict:
+            self.check_capabilities(force_refresh=False)
+        return dict(self._hardware_profile_dict)
 
     @property
     def resolved_ffprobe_path(self) -> str:
@@ -344,21 +401,24 @@ class ViceClipSettings(BaseSettings):
 
     @property
     def local_picker_available(self) -> bool:
-        """True only when running on a local Windows desktop backend (never Docker/cloud)."""
-        return sys.platform == "win32" and self.resolved_worker_mode != "cloud"
+        """True only on local Windows or macOS desktop backends (never Docker/cloud)."""
+        return sys.platform in ("win32", "darwin") and self.resolved_worker_mode != "cloud"
 
     @property
     def encoder_params(self) -> list[str]:
-        """FFmpeg encoder CLI flags for the best available encoder."""
-        if self._nvenc_available:
-            return [
-                "-c:v", "h264_nvenc",
-                "-preset", self.nvenc_preset,
-                "-rc", "vbr",
-                "-cq", str(self.nvenc_cq),
-                "-b:v", self.nvenc_bitrate,
-            ]
-        return ["-c:v", "libx264", "-preset", "medium", "-crf", "19"]
+        """FFmpeg encoder CLI flags for the best verified encoder on this host."""
+        from app.core.video_encoder import build_encoder_args
+
+        hp = self._hardware_profile_dict or {}
+        return build_encoder_args(
+            self.encoder,
+            self.target_fps,
+            performance_mode=self.performance_mode,
+            nvenc_preset=self.nvenc_preset,
+            nvenc_cq=self.nvenc_cq,
+            safe_cpu_threads=int(hp.get("safe_cpu_threads") or 0),
+            include_r_flag=False,
+        )
 
     @property
     def db_path(self) -> Path:
@@ -427,16 +487,20 @@ class ViceClipSettings(BaseSettings):
                 theme = str(data.get("default_caption_theme", "") or "").strip()
                 if theme in ("vice_city_neon", "rockstar_bold", "clean_minimal"):
                     self.default_caption_theme = theme
+                perf = str(data.get("performance_mode", "") or "").strip().lower()
+                if perf in ("auto", "quality", "balanced", "eco"):
+                    self.performance_mode = perf
             except (OSError, ValueError) as exc:
                 logger.debug("Could not read persisted auth/prefs metadata: %s", exc)
 
     def save_persisted_ytdlp_auth(self) -> None:
-        """Atomically persist non-secret browser selection & caption theme."""
+        """Atomically persist non-secret browser selection, caption theme, and performance mode."""
         import json
 
         payload = {
             "ytdlp_cookies_browser": (self.ytdlp_cookies_browser or "").strip().lower(),
             "default_caption_theme": self.default_caption_theme,
+            "performance_mode": self.performance_mode,
         }
         atomic_write_text(
             self.managed_auth_meta_path,

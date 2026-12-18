@@ -87,12 +87,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # 1. Capability & Hardware Check
     caps = cfg.check_capabilities()
+    hp = caps.get("hardware_profile") or {}
     logger.info(
-        "Hardware: NVENC=%s, CUDA=%s, Device=%s, Encoder=%s",
-        caps["nvenc"],
-        caps["cuda"],
-        caps["cuda_device"],
+        "Hardware: OS=%s, Tier=%s, Encoder=%s, Ladder=%s, CUDA=%s, Device=%s",
+        caps.get("os_name", "unknown"),
+        hp.get("tier", "unknown"),
         caps["encoder"],
+        caps.get("verified_encoders", [caps["encoder"]]),
+        caps["cuda"],
+        hp.get("gpu_name") or caps["cuda_device"],
     )
     if cfg.resolved_worker_mode == "cloud" and not (cfg.worker_access_token or "").strip():
         logger.warning(

@@ -38,9 +38,10 @@ router = APIRouter(prefix="/api", tags=["System & Settings"])
 
 
 ALLOWED_COOKIE_BROWSERS = {"", "chrome", "brave", "edge", "firefox", "opera", "vivaldi"}
-ALLOWED_WHISPER_MODELS = {"tiny", "tiny.en", "base", "base.en", "small", "small.en", "medium", "medium.en", "large-v2", "large-v3", "turbo"}
+ALLOWED_WHISPER_MODELS = {"tiny", "tiny.en", "base", "base.en", "small", "small.en", "medium", "medium.en", "large-v2", "large-v3", "large-v3-turbo", "turbo"}
 ALLOWED_NVENC_PRESETS = {"p1", "p2", "p3", "p4", "p5", "p6", "p7"}
 ALLOWED_CAPTION_THEMES = {"vice_city_neon", "rockstar_bold", "clean_minimal"}
+ALLOWED_PERFORMANCE_MODES = {"auto", "quality", "balanced", "eco"}
 MAX_COOKIES_BYTES = 512_000
 
 
@@ -53,6 +54,7 @@ class UpdateSettingsRequest(BaseModel):
     nvenc_preset: Optional[str] = None
     target_fps: Optional[int] = Field(default=None, ge=24, le=120)
     caption_theme: Optional[str] = None
+    performance_mode: Optional[str] = None
     youtube_cookies_text: Optional[str] = Field(default=None, max_length=MAX_COOKIES_BYTES, repr=False)
     ytdlp_cookies_browser: Optional[str] = Field(default=None, max_length=32)
     clear_youtube_cookies: bool = False
@@ -97,6 +99,16 @@ class UpdateSettingsRequest(BaseModel):
             raise ValueError("Unsupported caption_theme")
         return cleaned
 
+    @field_validator("performance_mode")
+    @classmethod
+    def _validate_performance_mode(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip().lower()
+        if cleaned and cleaned not in ALLOWED_PERFORMANCE_MODES:
+            raise ValueError("Unsupported performance_mode (choose auto, quality, balanced, or eco)")
+        return cleaned
+
 
 class OpenFolderRequest(BaseModel):
     """Payload to launch Windows Explorer."""
@@ -106,11 +118,12 @@ class OpenFolderRequest(BaseModel):
 
 @router.get("/status", response_model=SystemStatus)
 async def get_system_status() -> SystemStatus:
-    """Returns live hardware capabilities, encoder status, and VRAM capacity."""
+    """Returns live hardware capabilities, verified encoder ladder, tier & VRAM capacity."""
     cfg = get_settings()
     caps = cfg.check_capabilities(force_refresh=False)
     vram = await get_vram_manager().get_vram_status_async()
     mode = cfg.resolved_worker_mode
+    hp = caps.get("hardware_profile") or {}
 
     return SystemStatus(
         ffmpeg_available=caps["ffmpeg"],
@@ -119,11 +132,17 @@ async def get_system_status() -> SystemStatus:
         cuda_device=caps["cuda_device"],
         vram_total_mb=vram["total_mb"],
         encoder=caps["encoder"],
+        verified_encoders=list(caps.get("verified_encoders") or [caps["encoder"]]),
         python_version=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         workspace_dir="cloud-sandbox" if mode == "cloud" else cfg.workspace_dir,
         worker_mode=mode,
         auth_required=bool((cfg.worker_access_token or "").strip()),
         local_picker_available=cfg.local_picker_available,
+        os_name=str(caps.get("os_name") or "windows"),
+        picker_label=str(caps.get("picker_label") or "Choose from File Explorer (Instant — No Copy)"),
+        performance_mode=cfg.performance_mode,  # type: ignore[arg-type]
+        performance_tier=str(hp.get("tier") or "tier_c"),
+        hardware_profile=hp,
     )
 
 
@@ -140,6 +159,7 @@ async def get_settings_endpoint() -> SettingsResponse:
         nvenc_preset=cfg.nvenc_preset,
         target_fps=cfg.target_fps,
         caption_theme=cfg.default_caption_theme,
+        performance_mode=cfg.performance_mode,  # type: ignore[arg-type]
         output_dir="output" if mode == "cloud" else cfg.output_dir,
         youtube_cookies_set=bool(cfg.resolved_youtube_cookies_file),
         youtube_cookies_browser=cfg.ytdlp_cookies_browser or "",
@@ -196,8 +216,11 @@ async def update_settings_endpoint(req: UpdateSettingsRequest) -> dict:
         cfg.target_fps = req.target_fps
     if req.caption_theme:
         cfg.default_caption_theme = req.caption_theme.strip()
+    if req.performance_mode:
+        cfg.performance_mode = req.performance_mode.strip().lower()
+        cfg.refresh_hardware_profile(force_probe=False)
 
-    prefs_dirty = bool(req.caption_theme)
+    prefs_dirty = bool(req.caption_theme or req.performance_mode)
     if req.clear_youtube_cookies:
         cfg.ytdlp_cookies_file = ""
         cfg.ytdlp_cookies_browser = ""
@@ -302,6 +325,12 @@ async def open_output_folder_endpoint(req: OpenFolderRequest, request: Request) 
             return {"success": True, "hosted": False, "opened": True, "path": str(target_path)}
         if sys.platform == "darwin":
             subprocess.Popen(["open", str(target_path)], stdin=subprocess.DEVNULL)
+            return {"success": True, "hosted": False, "opened": True, "path": str(target_path)}
+        import shutil
+
+        xdg = shutil.which("xdg-open")
+        if xdg:
+            subprocess.Popen([xdg, str(target_path)], stdin=subprocess.DEVNULL)
             return {"success": True, "hosted": False, "opened": True, "path": str(target_path)}
     except OSError as exc:
         logger.warning("Failed to open OS file browser: %s", exc)

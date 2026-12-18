@@ -35,22 +35,32 @@ import {
   setWorkerConfig,
   WINDOWS_INSTALLER_URL,
 } from "@/lib/workerConfig";
-import type { GeminiTestResult, SettingsResponse, SystemStatus } from "@/types";
+import type { GeminiTestResult, PerformanceMode, SettingsResponse, SystemStatus } from "@/types";
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onStatusUpdated?: (status: SystemStatus) => void;
 }
+
+const PERF_MODES: Array<{ value: PerformanceMode; label: string; desc: string }> = [
+  { value: "auto", label: "Auto", desc: "Optimal tier" },
+  { value: "quality", label: "Quality", desc: "Max accuracy" },
+  { value: "balanced", label: "Balanced", desc: "Smooth speed" },
+  { value: "eco", label: "Eco", desc: "Low power" },
+];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
+  onStatusUpdated,
 }) => {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [fastModel, setFastModel] = useState("gemini-3.5-flash-lite");
   const [deepModel, setDeepModel] = useState("gemini-3.5-flash-lite");
+  const [performanceMode, setPerformanceMode] = useState<PerformanceMode>("auto");
   const [cookiesBrowser, setCookiesBrowser] = useState("");
   const [cookiesText, setCookiesText] = useState("");
   const [cookiesConfigured, setCookiesConfigured] = useState(false);
@@ -78,6 +88,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setSettings(res);
         setFastModel(res.gemini_fast_model);
         setDeepModel(res.gemini_deep_model);
+        setPerformanceMode(res.performance_mode || "auto");
         setCookiesConfigured(Boolean(res.youtube_cookies_set));
         setCookiesBrowser(res.youtube_cookies_browser || "");
       }).catch(console.error);
@@ -183,9 +194,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         gemini_api_key: apiKey.trim() || undefined,
         gemini_fast_model: fastModel,
         gemini_deep_model: deepModel,
+        performance_mode: performanceMode,
         ytdlp_cookies_browser: cookiesBrowser,
         youtube_cookies_text: cookiesText.trim() || undefined,
       });
+      const refreshedStatus = await getSystemStatus();
+      setStatus(refreshedStatus);
+      onStatusUpdated?.(refreshedStatus);
       if (cookiesText.trim()) {
         setCookiesConfigured(true);
         setCookiesText("");
@@ -493,30 +508,110 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
-          {/* Hardware Diagnostics */}
-          <div className="bg-studio-950 border border-studio-800 p-4 rounded space-y-2 text-xs font-mono">
-            <div className="text-studio-200 font-medium flex items-center gap-1.5 mb-1">
-              <Cpu className="w-3.5 h-3.5 text-studio-400" />
-              <span>Hardware diagnostics:</span>
+          {/* Performance Mode & Adaptive Hardware Diagnostics */}
+          <div className="bg-studio-950 border border-studio-800 p-4 rounded space-y-3 text-xs font-mono">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-studio-200 font-medium flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-tally-amber" />
+                <span>Hardware engine &amp; performance mode:</span>
+              </div>
+              {status?.hardware_profile?.badge_label && (
+                <span className="px-2 py-0.5 rounded bg-studio-900 border border-studio-700 text-[10px] text-tally-emerald">
+                  {status.hardware_profile.badge_label}
+                </span>
+              )}
             </div>
-            <div className="grid grid-cols-2 gap-2 text-studio-400">
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="radiogroup" aria-label="Performance mode">
+              {PERF_MODES.map((m) => {
+                const active = performanceMode === m.value;
+                return (
+                  <button
+                    key={m.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={async () => {
+                      setPerformanceMode(m.value);
+                      try {
+                        await updateSettings({ performance_mode: m.value });
+                        const refreshed = await getSystemStatus();
+                        setStatus(refreshed);
+                        onStatusUpdated?.(refreshed);
+                      } catch (err: any) {
+                        setSaveError(err?.message || "Could not switch performance mode.");
+                      }
+                    }}
+                    className={`min-h-[40px] px-2.5 py-1.5 rounded border text-left transition-colors ${
+                      active
+                        ? "bg-tally-amber/15 border-tally-amber text-tally-amber"
+                        : "bg-studio-900 border-studio-700 text-studio-300 hover:border-studio-500 hover:text-studio-100"
+                    }`}
+                  >
+                    <div className="text-[11px] font-medium leading-tight">{m.label}</div>
+                    <div className="text-[10px] text-studio-400 leading-tight">{m.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {status?.hardware_profile?.tier_reason && (
+              <p className="text-[11px] text-studio-300 leading-relaxed bg-studio-900 border border-studio-800 rounded px-2.5 py-1.5">
+                {status.hardware_profile.tier_reason}
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 text-studio-400 pt-1">
               <div>
                 FFmpeg: <span className="text-studio-100">{status?.ffmpeg_available ? "Available" : "Missing"}</span>
               </div>
               <div>
-                NVENC GPU:{" "}
-                <span className={status?.nvenc_available ? "text-tally-amber font-medium" : "text-studio-400"}>
-                  {status?.nvenc_available ? "Available (RTX 3050)" : "Fallback (libx264)"}
+                OS / Arch:{" "}
+                <span className="text-studio-100">
+                  {status?.hardware_profile ? `${status.hardware_profile.os_name} (${status.hardware_profile.arch})` : (status?.os_name || "detecting")}
                 </span>
               </div>
               <div>
-                CUDA PyTorch:{" "}
-                <span className={status?.cuda_available ? "text-tally-emerald font-medium" : "text-studio-400"}>
-                  {status?.cuda_available ? "Active" : "CPU fallback"}
+                CPU Cores:{" "}
+                <span className="text-studio-100 tabular-nums">
+                  {status?.hardware_profile ? `${status.hardware_profile.physical_cores}P / ${status.hardware_profile.logical_cores}L` : "—"}
                 </span>
               </div>
               <div>
-                Total VRAM: <span className="text-studio-100 tabular-nums">{status?.vram_total_mb ?? 6144} MB</span>
+                System RAM:{" "}
+                <span className="text-studio-100 tabular-nums">
+                  {status?.hardware_profile ? `${status.hardware_profile.ram_total_gb.toFixed(1)} GB` : "—"}
+                </span>
+              </div>
+              <div>
+                Primary GPU:{" "}
+                <span className={status?.encoder && status.encoder !== "libx264" ? "text-tally-emerald font-medium" : "text-studio-300"}>
+                  {status?.hardware_profile?.gpu_name || (status?.nvenc_available ? "NVIDIA NVENC" : "CPU Safe Mode")}
+                </span>
+              </div>
+              <div>
+                {status?.hardware_profile?.gpu_vendor === "nvidia" ? "Total VRAM: " : "Audio Shield: "}
+                <span className="text-studio-100 tabular-nums">
+                  {status?.hardware_profile?.gpu_vendor === "nvidia"
+                    ? `${status?.vram_total_mb ?? 0} MB`
+                    : status?.hardware_profile?.audio_shield_mode === "demucs_mps"
+                    ? "Demucs MPS"
+                    : "FFmpeg EQ Shield"}
+                </span>
+              </div>
+              <div className="col-span-2">
+                Encoder Ladder:{" "}
+                <span className="text-tally-amber">
+                  {(status?.verified_encoders || status?.hardware_profile?.verified_encoders || ["libx264"]).join(" → ")}
+                </span>
+              </div>
+              <div className="col-span-2">
+                Whisper Engine:{" "}
+                <span className="text-studio-100">
+                  {status?.hardware_profile
+                    ? `${status.hardware_profile.whisper_backend} · ${status.hardware_profile.whisper_model_size} (${status.hardware_profile.whisper_device} ${status.hardware_profile.whisper_compute_type}, ${status.hardware_profile.whisper_cpu_threads} threads)`
+                    : "Auto-detected"}
+                </span>
               </div>
             </div>
           </div>

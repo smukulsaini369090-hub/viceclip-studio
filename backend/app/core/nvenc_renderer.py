@@ -44,10 +44,10 @@ class RenderOutput:
 
 
 def _run_cmd(cmd: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
-    """Run subprocess silently on Windows with process-tree cleanup."""
+    """Run subprocess silently at polite OS priority with process-tree cleanup."""
     from app.core.proc_utils import run_subprocess_safe
 
-    return run_subprocess_safe(cmd, timeout=timeout)
+    return run_subprocess_safe(cmd, timeout=timeout, low_priority=True)
 
 
 def extract_cover_thumbnail_sync(
@@ -136,7 +136,15 @@ def extract_cover_thumbnail_sync(
             draw = ImageDraw.Draw(overlay)
             text = cover_title.strip().upper()[:54]
             font = None
-            for font_path in ("C:/Windows/Fonts/ariblk.ttf", "C:/Windows/Fonts/impact.ttf", "C:/Windows/Fonts/segoeuib.ttf"):
+            for font_path in (
+                "C:/Windows/Fonts/ariblk.ttf",
+                "C:/Windows/Fonts/impact.ttf",
+                "C:/Windows/Fonts/segoeuib.ttf",
+                "/System/Library/Fonts/Supplemental/Arial Black.ttf",
+                "/System/Library/Fonts/Supplemental/Impact.ttf",
+                "/Library/Fonts/Arial Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            ):
                 if os.path.isfile(font_path):
                     font = ImageFont.truetype(font_path, 48)
                     break
@@ -275,29 +283,46 @@ def _build_audio_trim_stage(
     )
 
 
+def _emit_encoder_fallback_notice(failed_enc: str, next_enc: str) -> None:
+    """Log and emit non-blocking SSE notice when seamlessly stepping down the encoder ladder."""
+    from app.core.video_encoder import encoder_display_name
+
+    msg = (
+        f"Hardware encoder ({encoder_display_name(failed_enc)}) busy/unsupported "
+        f"— switching seamlessly to {encoder_display_name(next_enc)}"
+    )
+    logger.warning(msg)
+    try:
+        from app.api.telemetry import broadcast_telemetry_sync
+
+        broadcast_telemetry_sync(
+            {
+                "stage": "encoder_fallback",
+                "stage_label": f"Switching to {encoder_display_name(next_enc)}",
+                "progress_pct": 92.0,
+                "log_message": msg,
+            }
+        )
+    except Exception:
+        pass
+
+
 def _build_encoder_args(encoder_name: str, target_fps: int) -> list[str]:
-    """Return consistent FFmpeg video encoder CLI flags capped cleanly for fast mobile delivery."""
+    """Return consistent FFmpeg video encoder CLI flags across NVENC, VideoToolbox, QSV, AMF, VAAPI, and libx264."""
+    from app.core.video_encoder import build_encoder_args
+
     settings = get_settings()
-    if encoder_name == "h264_nvenc":
-        cq_val = max(21, int(settings.nvenc_cq))
-        return [
-            "-c:v", "h264_nvenc",
-            "-preset", settings.nvenc_preset,
-            "-rc", "vbr",
-            "-cq", str(cq_val),
-            "-b:v", "8M",
-            "-maxrate", "11M",
-            "-bufsize", "16M",
-            "-pix_fmt", "yuv420p",
-            "-r", str(target_fps),
-        ]
-    return [
-        "-c:v", "libx264",
-        "-preset", "fast",
-        "-crf", "20",
-        "-pix_fmt", "yuv420p",
-        "-r", str(target_fps),
-    ]
+    hp = settings.hardware_profile_dict
+    safe_threads = int(hp.get("safe_cpu_threads") or 0)
+    return build_encoder_args(
+        encoder_name,
+        target_fps,
+        performance_mode=settings.performance_mode,
+        nvenc_preset=settings.nvenc_preset,
+        nvenc_cq=settings.nvenc_cq,
+        safe_cpu_threads=safe_threads,
+        purpose="render",
+    )
 
 
 def _verify_mp4_decodable(mp4_path: Path, ffmpeg_bin: str) -> bool:
@@ -370,11 +395,21 @@ def render_dual_hook_single_pass_sync(
         enable_loop_bridge=enable_loop_bridge,
     )
 
+    from app.core.video_encoder import build_encoder_filter_suffix, build_vaapi_pre_input_args
+
+    hp = settings.hardware_profile_dict
+    vaapi_dev = hp.get("vaapi_device")
+    enc_suffix = build_encoder_filter_suffix(encoder_name)
+    pre_args = build_vaapi_pre_input_args(encoder_name, vaapi_dev)
+    ass_suffix = f",{enc_suffix}" if enc_suffix else ""
+    safe_threads = int(hp.get("safe_cpu_threads") or 0)
+    thread_flag = str(safe_threads) if safe_threads > 0 else "0"
+
     filter_complex = (
         f"{video_stage};"
         f"[v_pre_ass]split=2[v_a_in][v_b_in];"
-        f"[v_a_in]ass={safe_ass_a}[vout_a];"
-        f"[v_b_in]ass={safe_ass_b}[vout_b];"
+        f"[v_a_in]ass={safe_ass_a}{ass_suffix}[vout_a];"
+        f"[v_b_in]ass={safe_ass_b}{ass_suffix}[vout_b];"
         f"[1:a]{audio_stage},asplit=2[aout_a][aout_b]"
     )
 
@@ -382,7 +417,8 @@ def render_dual_hook_single_pass_sync(
     enc_args_b = _build_encoder_args(encoder_name, target_fps)
 
     cmd = [
-        ffmpeg_bin, "-y", "-loglevel", "error", "-threads", "0",
+        ffmpeg_bin, "-y", "-loglevel", "error", "-threads", thread_flag,
+        *pre_args,
         "-i", str(Path(input_video_path).resolve()),
         "-i", str(Path(input_audio_path).resolve()),
         "-filter_complex", filter_complex,
@@ -418,17 +454,21 @@ def render_dual_hook_single_pass_sync(
         if stale.exists():
             stale.unlink()
 
+    from app.core.video_encoder import is_hardware_encoder
     from app.core.vram_manager import is_cuda_oom_error
 
+    err_lower = (res.stderr or "").lower()
     logger.warning(
         "Single-pass Dual-Hook encode fell back (%d): %s — using sequential export",
         res.returncode, res.stderr,
     )
-    seq_encoder = (
-        "libx264"
-        if (encoder_name == "h264_nvenc" and (is_cuda_oom_error(RuntimeError(res.stderr)) or "nvenc" in res.stderr.lower()))
-        else encoder_name
+    hw_driver_error = is_hardware_encoder(encoder_name) and (
+        is_cuda_oom_error(RuntimeError(res.stderr or ""))
+        or any(tok in err_lower for tok in ("nvenc", "qsv", "amf", "videotoolbox", "vaapi", "encoder", "init failed", "device"))
     )
+    seq_encoder = "libx264" if hw_driver_error else encoder_name
+    if seq_encoder != encoder_name:
+        _emit_encoder_fallback_notice(encoder_name, seq_encoder)
     path_a, actual_enc = render_short_sync(
         input_video_path, input_audio_path, ass_a_path, output_a_mp4_path,
         framing_filter_str, relative_start_sec, clip_duration_sec,
@@ -485,70 +525,87 @@ def render_short_sync(
         target_fps=target_fps,
         keep_intervals=keep_intervals,
     )
-    filter_complex = f"{video_stage};[v_pre_ass]ass={safe_ass_arg}[vout]"
     audio_filter = _build_audio_trim_stage(
         relative_start_sec=audio_start,
         clip_duration_sec=clip_duration_sec,
         enable_loop_bridge=enable_loop_bridge,
     )
 
-    # Configure video encoder flags using shared builder
-    actual_encoder = encoder_name
-    encoder_args = _build_encoder_args(encoder_name, target_fps)
+    from app.core.video_encoder import (
+        build_encoder_args,
+        build_encoder_filter_suffix,
+        build_encoder_ladder,
+        build_vaapi_pre_input_args,
+    )
 
-    cmd = [
-        ffmpeg_bin, "-y", "-loglevel", "error", "-threads", "0",
-        "-i", str(Path(input_video_path).resolve()),
-        "-i", str(Path(input_audio_path).resolve()),
-        "-filter_complex", filter_complex,
-        "-map", "[vout]",
-        "-map", "1:a",
-        "-map_metadata", "-1",
-        "-af", audio_filter,
-        *encoder_args,
-        "-ac", "2", "-ar", "48000",
-        "-c:a", "aac", "-b:a", "192k",
-        "-movflags", "+faststart",
-        str(tmp_file),
-    ]
+    hp = settings.hardware_profile_dict
+    vaapi_dev = hp.get("vaapi_device")
+    safe_threads = int(hp.get("safe_cpu_threads") or 0)
+    thread_flag = str(safe_threads) if safe_threads > 0 else "0"
+    verified_pool = settings.verified_encoders if encoder_name in settings.verified_encoders else ["libx264"]
+    ladder = build_encoder_ladder(encoder_name, verified_pool)
 
-    logger.info("Executing GPU encode (%s) -> %s", actual_encoder, out_file.name)
-    res = _run_cmd(cmd, timeout=360)
-
-    # Automatic fallback to libx264 if NVENC fails or emits corrupt MP4
-    if res.returncode != 0 or not _verify_mp4_decodable(tmp_file, ffmpeg_bin):
+    last_err = ""
+    last_code = -1
+    for idx, candidate_enc in enumerate(ladder):
         if tmp_file.exists():
             tmp_file.unlink()
-        if actual_encoder == "h264_nvenc":
-            logger.warning("h264_nvenc failed (%d): %s. Falling back to CPU libx264...", res.returncode, res.stderr)
-            actual_encoder = "libx264"
-            cmd_fallback = [
-                ffmpeg_bin, "-y", "-loglevel", "error",
-                "-i", str(Path(input_video_path).resolve()),
-                "-i", str(Path(input_audio_path).resolve()),
-                "-filter_complex", filter_complex,
-                "-map", "[vout]",
-                "-map", "1:a",
-                "-map_metadata", "-1",
-                "-af", audio_filter,
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                "-pix_fmt", "yuv420p", "-r", str(target_fps),
-                "-ac", "2", "-ar", "48000",
-                "-c:a", "aac", "-b:a", "192k",
-                "-movflags", "+faststart",
-                str(tmp_file),
-            ]
-            res_fb = _run_cmd(cmd_fallback, timeout=480)
-            if res_fb.returncode != 0 or not _verify_mp4_decodable(tmp_file, ffmpeg_bin):
-                if tmp_file.exists():
-                    tmp_file.unlink()
-                raise RuntimeError(f"FFmpeg render failed with both NVENC and libx264: {res_fb.stderr}")
-        else:
-            raise RuntimeError(f"FFmpeg render failed: {res.stderr}")
+        enc_suffix = build_encoder_filter_suffix(candidate_enc)
+        ass_suffix = f",{enc_suffix}" if enc_suffix else ""
+        filter_complex = f"{video_stage};[v_pre_ass]ass={safe_ass_arg}{ass_suffix}[vout]"
+        pre_args = build_vaapi_pre_input_args(candidate_enc, vaapi_dev)
 
-    os.replace(tmp_file, out_file)
-    logger.info("Render complete: %s (%.1f MB, encoder=%s)", out_file.name, out_file.stat().st_size / (1024 * 1024), actual_encoder)
-    return str(out_file), actual_encoder
+        if idx == 0:
+            encoder_args = _build_encoder_args(candidate_enc, target_fps)
+        elif candidate_enc == "libx264":
+            encoder_args = build_encoder_args(
+                "libx264",
+                target_fps,
+                performance_mode="balanced",
+                safe_cpu_threads=safe_threads,
+                purpose="render",
+            )
+        else:
+            encoder_args = _build_encoder_args(candidate_enc, target_fps)
+
+        cmd = [
+            ffmpeg_bin, "-y", "-loglevel", "error", "-threads", thread_flag,
+            *pre_args,
+            "-i", str(Path(input_video_path).resolve()),
+            "-i", str(Path(input_audio_path).resolve()),
+            "-filter_complex", filter_complex,
+            "-map", "[vout]",
+            "-map", "1:a",
+            "-map_metadata", "-1",
+            "-af", audio_filter,
+            *encoder_args,
+            "-ac", "2", "-ar", "48000",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(tmp_file),
+        ]
+
+        logger.info("Executing encode (%s) -> %s", candidate_enc, out_file.name)
+        res = _run_cmd(cmd, timeout=480 if candidate_enc == "libx264" else 360)
+        if res.returncode == 0 and _verify_mp4_decodable(tmp_file, ffmpeg_bin):
+            os.replace(tmp_file, out_file)
+            logger.info(
+                "Render complete: %s (%.1f MB, encoder=%s)",
+                out_file.name,
+                out_file.stat().st_size / (1024 * 1024),
+                candidate_enc,
+            )
+            return str(out_file), candidate_enc
+
+        last_code = res.returncode
+        last_err = res.stderr or f"exit {res.returncode}"
+        if tmp_file.exists():
+            tmp_file.unlink()
+        if idx + 1 < len(ladder):
+            next_enc = ladder[idx + 1]
+            _emit_encoder_fallback_notice(candidate_enc, next_enc)
+
+    raise RuntimeError(f"FFmpeg render failed across encoder ladder {ladder} (last exit {last_code}): {last_err}")
 
 
 async def export_clip_with_dual_hook(
@@ -609,7 +666,13 @@ async def export_clip_with_dual_hook(
             is_split_screen=is_split_screen,
         )
 
-    encoder_choice = settings.encoder  # h264_nvenc if supported, else libx264
+    hp = settings.hardware_profile_dict
+    profile_max_fps = int(hp.get("max_fps") or 60)
+    render_fps = min(int(settings.target_fps), profile_max_fps)
+    if hp.get("smart_30fps_cap") and render_fps > 30:
+        render_fps = 30
+
+    encoder_choice = settings.encoder  # verified best encoder on this host (ends with libx264)
     final_encoder = encoder_choice
 
     async with mgr.acquire_gpu(GPUStage.NVENC_RENDER):
@@ -629,7 +692,7 @@ async def export_clip_with_dual_hook(
                 relative_start_sec,
                 clip_duration_sec,
                 encoder_choice,
-                settings.target_fps,
+                render_fps,
                 post_fx_filter_str,
                 enable_retention_bar,
                 enable_loop_bridge,
@@ -648,7 +711,7 @@ async def export_clip_with_dual_hook(
                 relative_start_sec,
                 clip_duration_sec,
                 encoder_choice,
-                settings.target_fps,
+                render_fps,
                 post_fx_filter_str,
                 enable_retention_bar,
                 enable_loop_bridge,

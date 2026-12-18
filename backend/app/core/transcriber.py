@@ -12,6 +12,7 @@ Word-level transcription via ``faster-whisper`` on CUDA (``int8_float16``).
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import subprocess
@@ -25,6 +26,8 @@ from app.db.models import TranscriptSegment
 
 logger = logging.getLogger("viceclip.transcriber")
 _WIN_CREATE_NO_WINDOW: int = 0x08000000 if os.name == "nt" else 0
+_ACTIVE_CPU_THREADS: contextvars.ContextVar[int] = contextvars.ContextVar("viceclip_whisper_threads", default=0)
+_ACTIVE_BEAM_SIZE: contextvars.ContextVar[int] = contextvars.ContextVar("viceclip_whisper_beam", default=2)
 
 
 def _decode_audio_ffmpeg_16k(audio_path: str):
@@ -120,7 +123,7 @@ def _run_whisperx_align_sync(
         (s.text or "").strip().lower(): s.is_power for s in segments if s.is_power
     }
     lang = (language_code or "en").split("-")[0].strip().lower() or "en"
-    run_device = device
+    run_device = "cuda" if device == "cuda" else "cpu"  # WhisperX never runs on MPS
 
     for attempt_device in ([run_device, "cpu"] if run_device != "cpu" else ["cpu"]):
         model_a = None
@@ -200,6 +203,53 @@ def _run_whisperx_align_sync(
     return segments
 
 
+def _run_mlx_whisper_sync(
+    audio_path: str,
+    model_size: str,
+    language: Optional[str],
+    task: str = "transcribe",
+) -> list[TranscriptSegment]:
+    """Optional Apple Silicon MLX-Whisper backend (only called when installed on arm64 macOS)."""
+    import mlx_whisper  # type: ignore[import-not-found]
+
+    repo_map = {
+        "tiny": "mlx-community/whisper-tiny-mlx",
+        "base": "mlx-community/whisper-base-mlx",
+        "small": "mlx-community/whisper-small-mlx",
+        "medium": "mlx-community/whisper-medium-mlx",
+        "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
+        "turbo": "mlx-community/whisper-large-v3-turbo",
+    }
+    repo = repo_map.get(model_size, "mlx-community/whisper-small-mlx")
+    logger.info("Transcribing via mlx-whisper (%s) on Apple Silicon", repo)
+    result = mlx_whisper.transcribe(
+        audio_path,
+        path_or_hf_repo=repo,
+        word_timestamps=True,
+        language=language,
+        task=task,
+    )
+    segments_out: list[TranscriptSegment] = []
+    for seg in result.get("segments") or []:
+        words = seg.get("words") or []
+        if words:
+            for w in words:
+                tok = str(w.get("word") or "").strip()
+                if not tok:
+                    continue
+                ws = round(float(w.get("start", seg.get("start", 0.0))), 3)
+                we = max(ws + 0.04, round(float(w.get("end", ws + 0.05)), 3))
+                wp = max(0.0, min(1.0, round(float(w.get("probability") or 0.0), 4)))
+                segments_out.append(TranscriptSegment(text=tok, start=ws, end=we, confidence=wp))
+        else:
+            txt = str(seg.get("text") or "").strip()
+            if txt:
+                ss = round(float(seg.get("start", 0.0)), 3)
+                se = max(ss + 0.05, round(float(seg.get("end", ss + 0.1)), 3))
+                segments_out.append(TranscriptSegment(text=txt, start=ss, end=se, confidence=0.85))
+    return segments_out
+
+
 async def transcribe_audio(
     audio_path: str | Path,
     *,
@@ -210,41 +260,34 @@ async def transcribe_audio(
     use_whisperx: bool = False,
 ) -> list[TranscriptSegment]:
     """
-    Transcribe an audio file and return word-level segments.
+    Transcribe an audio file and return word-level segments using the active HardwareProfile.
 
-    Parameters
-    ----------
-    audio_path : str | Path
-        Path to the audio file (m4a, wav, mp3, etc.).
-    model_size : str, optional
-        Whisper model size (``tiny``, ``base``, ``small``, ``medium``).
-        Defaults to ``settings.whisper_model_size``.
-    compute_type : str, optional
-        Quantisation type. Defaults to ``settings.whisper_compute_type``.
-    language : str, optional
-        ISO 639-1 language code (``en``). ``None`` = auto-detect.
-
-    Returns
-    -------
-    list[TranscriptSegment]
-        Flattened word-level segments with timestamps and confidence.
+    CRITICAL: Never passes `device="mps"` to `faster-whisper` (CTranslate2 lacks MPS support).
+    Optionally uses `mlx-whisper` on Apple Silicon (`arm64` macOS) when installed.
     """
     import asyncio
 
     settings = get_settings()
     mgr = get_vram_manager()
+    hp = settings.hardware_profile_dict
 
-    model_size = model_size or settings.whisper_model_size
-    compute_type = compute_type or settings.whisper_compute_type
-    device = settings.whisper_device
+    model_size = model_size or str(hp.get("whisper_model_size") or settings.whisper_model_size)
+    compute_type = compute_type or str(hp.get("whisper_compute_type") or settings.whisper_compute_type)
+    device = str(hp.get("whisper_device") or settings.whisper_device)
+    if device not in ("cuda", "cpu"):
+        device = "cpu"
+        compute_type = "int8"
+    cpu_threads = max(1, int(hp.get("whisper_cpu_threads") or hp.get("safe_cpu_threads") or 2))
+    beam_size = max(1, int(hp.get("whisper_beam_size") or 2))
+    backend = str(hp.get("whisper_backend") or "faster-whisper")
 
     audio_path = str(Path(audio_path).resolve())
     if not Path(audio_path).is_file():
         raise FileNotFoundError(f"Audio file not found: {audio_path}")
 
     logger.info(
-        "Transcribing: %s  (model=%s, device=%s, compute=%s)",
-        audio_path, model_size, device, compute_type,
+        "Transcribing: %s (backend=%s, model=%s, device=%s, compute=%s, threads=%d, beam=%d)",
+        audio_path, backend, model_size, device, compute_type, cpu_threads, beam_size,
     )
 
     segments_out: list[TranscriptSegment] = []
@@ -253,33 +296,58 @@ async def transcribe_audio(
 
     async with mgr.acquire_gpu(GPUStage.WHISPER):
         loop = asyncio.get_running_loop()
-        try:
-            segments_out = await loop.run_in_executor(
-                None,
-                _run_whisper_sync,
-                audio_path,
-                model_size,
-                compute_type,
-                device,
-                language,
-                task,
-            )
-        except Exception as exc:
-            if device != "cpu" and is_cuda_oom_error(exc):
-                logger.warning("Whisper CUDA OOM; flushing VRAM and retrying on CPU int8")
-                flush_gpu_memory()
+        if backend == "mlx-whisper" and hp.get("mlx_whisper_available"):
+            try:
                 segments_out = await loop.run_in_executor(
                     None,
-                    _run_whisper_sync,
+                    _run_mlx_whisper_sync,
                     audio_path,
                     model_size,
-                    "int8",
-                    "cpu",
                     language,
                     task,
                 )
-            else:
-                raise
+            except Exception as mlx_exc:
+                logger.warning("mlx-whisper failed (%s) — falling back to faster-whisper CPU int8", mlx_exc)
+                segments_out = []
+
+        if not segments_out:
+            tok_threads = _ACTIVE_CPU_THREADS.set(cpu_threads)
+            tok_beam = _ACTIVE_BEAM_SIZE.set(beam_size)
+            try:
+                try:
+                    segments_out = await asyncio.to_thread(
+                        _run_whisper_sync,
+                        audio_path,
+                        model_size,
+                        compute_type,
+                        device,
+                        language,
+                        task,
+                    )
+                except Exception as exc:
+                    if device != "cpu" and is_cuda_oom_error(exc):
+                        fallback_model = "small" if model_size in ("large-v3-turbo", "large-v3", "turbo", "medium") else model_size
+                        logger.warning(
+                            "Whisper CUDA OOM on %s; flushing VRAM and retrying on CPU int8 (%s)",
+                            model_size,
+                            fallback_model,
+                        )
+                        flush_gpu_memory()
+                        _ACTIVE_BEAM_SIZE.set(1)
+                        segments_out = await asyncio.to_thread(
+                            _run_whisper_sync,
+                            audio_path,
+                            fallback_model,
+                            "int8",
+                            "cpu",
+                            language,
+                            task,
+                        )
+                    else:
+                        raise
+            finally:
+                _ACTIVE_CPU_THREADS.reset(tok_threads)
+                _ACTIVE_BEAM_SIZE.reset(tok_beam)
 
     if use_whisperx and segments_out:
         async with mgr.acquire_gpu(GPUStage.WHISPERX):
@@ -290,7 +358,7 @@ async def transcribe_audio(
                 audio_path,
                 segments_out,
                 language or "en",
-                device,
+                "cuda" if device == "cuda" else "cpu",
             )
 
     logger.info("Transcription complete: %d word segments", len(segments_out))
@@ -307,18 +375,21 @@ def _run_whisper_sync(
 ) -> list[TranscriptSegment]:
     """
     Synchronous whisper transcription — runs inside a thread executor
-    while the VRAMManager GPU lock is held.
+    while the VRAMManager GPU lock is held. Reads adaptive `cpu_threads`
+    and `beam_size` safely from ContextVars (preserving 6-arg compatibility).
 
     The model is loaded, used, and **immediately destroyed** to free VRAM.
     """
     from faster_whisper import WhisperModel
 
+    cpu_threads = _ACTIVE_CPU_THREADS.get()
+    beam_size = _ACTIVE_BEAM_SIZE.get()
     model: Optional[WhisperModel] = None
 
     try:
-        # ── Determine device ─────────────────────────────────────────────────
-        actual_device = device
-        actual_compute = compute_type
+        # ── Determine device (NEVER pass 'mps' to faster-whisper) ────────────
+        actual_device = device if device in ("cuda", "cpu") else "cpu"
+        actual_compute = compute_type if actual_device == "cuda" else "int8"
 
         if actual_device == "cuda":
             try:
@@ -333,15 +404,18 @@ def _run_whisper_sync(
                 actual_compute = "int8"
 
         # ── Load model ───────────────────────────────────────────────────────
+        model_kwargs: dict[str, object] = {
+            "device": actual_device,
+            "compute_type": actual_compute,
+        }
+        if actual_device == "cpu" and cpu_threads > 0:
+            model_kwargs["cpu_threads"] = int(cpu_threads)
+
         logger.info(
-            "Loading faster-whisper model: %s (device=%s, compute=%s)",
-            model_size, actual_device, actual_compute,
+            "Loading faster-whisper model: %s (device=%s, compute=%s, cpu_threads=%s)",
+            model_size, actual_device, actual_compute, model_kwargs.get("cpu_threads", "auto"),
         )
-        model = WhisperModel(
-            model_size,
-            device=actual_device,
-            compute_type=actual_compute,
-        )
+        model = WhisperModel(model_size, **model_kwargs)  # type: ignore[arg-type]
 
         # ── Decode audio via FFmpeg 16kHz PCM (avoids PyAV metadata_errors mismatch) ─
         try:
@@ -357,7 +431,7 @@ def _run_whisper_sync(
                 word_timestamps=True,
                 language=language,
                 task=task,
-                beam_size=2,
+                beam_size=max(1, int(beam_size)),
                 vad_filter=True,
                 vad_parameters=dict(
                     min_silence_duration_ms=300,
@@ -372,7 +446,7 @@ def _run_whisper_sync(
                 word_timestamps=True,
                 language=language,
                 task=task,
-                beam_size=2,
+                beam_size=max(1, int(beam_size)),
                 vad_filter=False,
             )
             segments_list = list(raw_segments)

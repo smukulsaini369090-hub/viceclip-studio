@@ -393,11 +393,17 @@ class SystemStatus(BaseModel):
     cuda_device: Optional[str] = None
     vram_total_mb: int = 6144
     encoder: str = "libx264"
+    verified_encoders: list[str] = Field(default_factory=lambda: ["libx264"])
     python_version: str = ""
     workspace_dir: str = ""
     worker_mode: str = "local"
     auth_required: bool = False
     local_picker_available: bool = False
+    os_name: str = "windows"
+    picker_label: str = "Choose from File Explorer (Instant — No Copy)"
+    performance_mode: Literal["auto", "quality", "balanced", "eco"] = "auto"
+    performance_tier: str = "tier_c"
+    hardware_profile: dict = Field(default_factory=dict)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -443,12 +449,19 @@ class LocalMediaMetadata(BaseModel):
 
 
 class LocalCapabilitiesResponse(BaseModel):
-    """Capabilities response for local video ingest UI gating."""
+    """Capabilities response for local video ingest & OS-aware UI gating."""
 
     local_picker_available: bool = False
     worker_mode: str = "local"
     max_upload_mb: int = 20480
     supported_extensions: list[str] = Field(default_factory=list)
+    os_name: str = "windows"
+    picker_label: str = "Choose from File Explorer (Instant — No Copy)"
+    primary_encoder: str = "libx264"
+    verified_encoders: list[str] = Field(default_factory=lambda: ["libx264"])
+    performance_mode: Literal["auto", "quality", "balanced", "eco"] = "auto"
+    performance_tier: str = "tier_c"
+    hardware_profile: dict = Field(default_factory=dict)
 
 
 class LocalUploadInitRequest(BaseModel):
@@ -497,6 +510,7 @@ class SettingsResponse(BaseModel):
     nvenc_preset: str = "p4"
     target_fps: int = 60
     caption_theme: str = "vice_city_neon"
+    performance_mode: Literal["auto", "quality", "balanced", "eco"] = "auto"
     output_dir: str = ""
     youtube_cookies_set: bool = False
     youtube_cookies_browser: str = ""

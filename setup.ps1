@@ -150,33 +150,46 @@ if (Test-Path $VenvPython) {
 & $VenvPython -m pip install --upgrade pip setuptools wheel --quiet
 
 # -- 2. HARDWARE DETECTION & AI ENGINE PACKAGES -------------------------------
-Write-Step "2/4  Detecting GPU / CPU & Installing AI Engine"
+Write-Step "2/4  Detecting GPU / VRAM & Installing Optimal AI Engine"
 
 $hasNvidia = $false
+$nvidiaVramMb = 0
+$useCudaTorch = $false
 try {
-    $gpuCheck = & nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>&1
+    $gpuCheck = & nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>&1
     if ($LASTEXITCODE -eq 0 -and $gpuCheck) {
+        $firstGpu = ($gpuCheck | Select-Object -First 1).ToString()
+        $gpuParts = $firstGpu.Split(",")
+        $gpuName = $gpuParts[0].Trim()
+        if ($gpuParts.Length -ge 2) {
+            [void][int]::TryParse($gpuParts[1].Trim(), [ref]$nvidiaVramMb)
+        }
         $hasNvidia = $true
-        Write-Ok "NVIDIA GPU Detected: $gpuCheck"
+        if ($nvidiaVramMb -ge 4096) {
+            $useCudaTorch = $true
+            Write-Ok "NVIDIA GPU Detected ($gpuName, $nvidiaVramMb MB VRAM) -> CUDA 12.4 PyTorch"
+        } else {
+            Write-Warn "Compact NVIDIA GPU Detected ($gpuName, $nvidiaVramMb MB VRAM < 4 GB) -> lightweight CPU PyTorch (hardware video encoding stays active if supported)"
+        }
     }
 } catch { }
 
 $torchReady = $false
 try {
     $tCheck = & $VenvPython -c "import torch; print(torch.__version__, torch.cuda.is_available())" 2>&1
-    if ($LASTEXITCODE -eq 0 -and ($tCheck -match "True" -or -not $hasNvidia)) {
+    if ($LASTEXITCODE -eq 0 -and ($tCheck -match "True" -or -not $useCudaTorch)) {
         $torchReady = $true
         Write-Ok "PyTorch ready ($tCheck)"
     }
 } catch { }
 
 if (-not $torchReady) {
-    if ($hasNvidia) {
+    if ($useCudaTorch) {
         Write-Host "  Installing PyTorch with CUDA 12.4..." -ForegroundColor Gray
         & $VenvPip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
     } else {
-        Write-Warn "No NVIDIA GPU detected - installing PyTorch CPU runtime (libx264 + Whisper CPU)."
-        & $VenvPip install torch torchvision torchaudio
+        Write-Warn "Installing lightweight CPU-only PyTorch wheel (saves ~2.5 GB on Intel / AMD / 2GB GPU / CPU laptops)..."
+        & $VenvPip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
     }
     if ($LASTEXITCODE -ne 0) {
         Write-Fail "PyTorch installation failed (exit $LASTEXITCODE)."
@@ -247,10 +260,10 @@ $envFile = Join-Path $ProjectRoot ".env"
 $envExample = Join-Path $ProjectRoot ".env.example"
 if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {
     $envText = Get-Content -Path $envExample -Raw -Encoding UTF8
-    if (-not $hasNvidia) {
+    if (-not $useCudaTorch) {
         $envText = $envText -replace "WHISPER_DEVICE=cuda", "WHISPER_DEVICE=cpu"
         $envText = $envText -replace "WHISPER_COMPUTE_TYPE=int8_float16", "WHISPER_COMPUTE_TYPE=int8"
-        Write-Ok "Configured .env for CPU-only laptop compatibility"
+        Write-Ok "Configured .env for CPU-safe Whisper compatibility"
     }
     [System.IO.File]::WriteAllText($envFile, $envText, (New-Object System.Text.UTF8Encoding($false)))
     Write-Ok "Initialized .env from .env.example"

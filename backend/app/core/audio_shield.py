@@ -35,11 +35,41 @@ _WIN_CREATE_NO_WINDOW: int = 0x08000000 if sys.platform == "win32" else 0
 _LOUDNORM_JSON_RE = re.compile(r"\{[^{}]*\"input_i\"[^{}]*\}", re.DOTALL)
 
 
-def _run_cmd(cmd: list[str], timeout: int = 180) -> subprocess.CompletedProcess:
-    """Run subprocess silently on Windows with process-tree cleanup."""
+def _run_cmd(cmd: list[str], timeout: int = 180, *, env: Optional[dict[str, str]] = None) -> subprocess.CompletedProcess:
+    """Run subprocess silently at polite OS priority with process-tree cleanup."""
     from app.core.proc_utils import run_subprocess_safe
 
-    return run_subprocess_safe(cmd, timeout=timeout)
+    return run_subprocess_safe(cmd, timeout=timeout, env=env, low_priority=True)
+
+
+def apply_lightweight_vocal_shield_sync(input_audio_path: str, output_dir: str) -> str:
+    """
+    Fast, zero-VRAM FFmpeg vocal focus & EQ shield used on compact GPUs,
+    8 GB Macs, and CPU-safe laptops instead of loading the 2+ GB Demucs model.
+    """
+    settings = get_settings()
+    src = Path(input_audio_path).resolve()
+    out_path = Path(output_dir).resolve()
+    out_path.mkdir(parents=True, exist_ok=True)
+    dst = out_path / f"{src.stem}_shield_lite.m4a"
+    cmd = [
+        settings.ffmpeg_path, "-y", "-loglevel", "error",
+        "-i", str(src),
+        "-vn",
+        "-af",
+        "aresample=48000,highpass=f=95,lowpass=f=12000,"
+        "equalizer=f=2800:t=q:w=1.2:g=3.5,"
+        "acompressor=threshold=-20dB:ratio=3:attack=5:release=60,alimiter=limit=0.95",
+        "-ac", "2", "-ar", "48000",
+        "-c:a", "aac", "-b:a", "192k",
+        str(dst),
+    ]
+    res = _run_cmd(cmd, timeout=120)
+    if res.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+        logger.info("Lightweight FFmpeg vocal shield applied: %s", dst.name)
+        return str(dst)
+    logger.warning("Lightweight vocal shield failed (%s) — keeping original audio", res.stderr)
+    return str(src)
 
 
 def separate_stems_sync(
@@ -47,7 +77,7 @@ def separate_stems_sync(
     output_dir: str,
     device: str = "cuda",
 ) -> tuple[str, str]:
-    """Run Demucs `htdemucs` synchronously to separate vocals cleanly from music stems."""
+    """Run Demucs `htdemucs` synchronously on CUDA, Apple MPS, or CPU."""
     settings = get_settings()
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
@@ -58,12 +88,21 @@ def separate_stems_sync(
     actual_device = device
     try:
         import torch
+
         if actual_device == "cuda" and not torch.cuda.is_available():
             actual_device = "cpu"
+        elif actual_device == "mps":
+            mps_mod = getattr(getattr(torch, "backends", None), "mps", None)
+            if mps_mod is None or not mps_mod.is_available():
+                actual_device = "cpu"
     except ImportError:
         actual_device = "cpu"
 
     logger.info("Running Demucs stem separation on %s (device=%s)", input_path.name, actual_device)
+
+    run_env = os.environ.copy()
+    if actual_device == "mps":
+        run_env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
     cmd = [
         sys.executable, "-m", "demucs.separate",
@@ -74,7 +113,7 @@ def separate_stems_sync(
         str(input_path),
     ]
 
-    res = _run_cmd(cmd, timeout=300)
+    res = _run_cmd(cmd, timeout=300, env=run_env)
     cleaned_audio_path = str(out_path / f"{base_name}_cleaned.wav")
 
     demucs_model_dir = out_path / "htdemucs" / base_name
@@ -105,11 +144,26 @@ def separate_stems_sync(
 async def process_copyright_shield(
     input_audio_path: str,
     output_dir: str,
+    *,
+    force_demucs: bool = False,
 ) -> str:
-    """Asynchronously isolate vocals while strictly managing RTX 3050 GPU VRAM."""
+    """
+    Isolate vocals using the active HardwareProfile:
+      - `tier_s` / `tier_a` NVIDIA -> sequential CUDA Demucs (`VRAMManager` locked)
+      - `tier_s` Apple Silicon -> MPS Demucs (`PYTORCH_ENABLE_MPS_FALLBACK=1`)
+      - `tier_b` / `tier_c` / 8 GB Mac -> lightweight zero-VRAM FFmpeg vocal shield
+        unless `force_demucs=True` explicitly opts into CPU/MPS Demucs.
+    """
     settings = get_settings()
-    mgr = get_vram_manager()
+    hp = settings.hardware_profile_dict
+    shield_mode = str(hp.get("audio_shield_mode") or ("demucs_cuda" if settings.cuda_ok else "lightweight_ffmpeg"))
+    demucs_dev = str(hp.get("demucs_device") or ("cuda" if settings.cuda_ok else "cpu"))
 
+    if shield_mode == "lightweight_ffmpeg" and not force_demucs:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, apply_lightweight_vocal_shield_sync, input_audio_path, output_dir)
+
+    mgr = get_vram_manager()
     async with mgr.acquire_gpu(GPUStage.DEMUCS):
         loop = asyncio.get_running_loop()
         cleaned_path, _ = await loop.run_in_executor(
@@ -117,7 +171,7 @@ async def process_copyright_shield(
             separate_stems_sync,
             input_audio_path,
             output_dir,
-            "cuda" if settings.cuda_ok else "cpu",
+            demucs_dev,
         )
         flush_gpu_memory()
 

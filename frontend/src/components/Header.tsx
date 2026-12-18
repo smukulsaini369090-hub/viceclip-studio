@@ -1,7 +1,8 @@
 "use client";
 
-import { Cpu, FolderOpen, HardDrive, Keyboard, ListVideo, Settings, Sparkles } from "lucide-react";
+import { FolderOpen, HardDrive, Keyboard, ListVideo, Settings, Sparkles } from "lucide-react";
 import type React from "react";
+import { useEffect, useRef, useState } from "react";
 import { openOutputFolder } from "@/lib/api";
 import type { SystemStatus } from "@/types";
 
@@ -34,11 +35,45 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenShortcuts,
   onWorkerNotice,
 }) => {
+  const [showHwPopover, setShowHwPopover] = useState(false);
+  const hwRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showHwPopover) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (hwRef.current && !hwRef.current.contains(e.target as Node)) {
+        setShowHwPopover(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowHwPopover(false);
+    };
+    window.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      window.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [showHwPopover]);
+
   const vramPct = vramTotalMb > 0 ? Math.round((vramUsedMb / vramTotalMb) * 100) : 0;
   const isDetectingStatus = isBackendOnline && systemStatus === null;
-  const isNvenc = systemStatus?.encoder === "h264_nvenc";
+  const hp = systemStatus?.hardware_profile;
+  const activeEncoder = systemStatus?.encoder || "libx264";
+  const isHwAccelerated = activeEncoder !== "libx264";
   const hasTelemetry = Boolean(systemStatus) || isBackendOnline;
   const modeTag = systemStatus?.worker_mode === "cloud" ? "Cloud" : "Local";
+  const pillLabel = !hasTelemetry
+    ? "Worker offline"
+    : isDetectingStatus
+    ? "Detecting hardware..."
+    : hp?.badge_label || `${activeEncoder} (${modeTag})`;
+  const hasDedicatedVram = Boolean(hp?.gpu_vendor === "nvidia" && (hp.vram_total_mb || 0) > 0);
+  const memLabel = hasDedicatedVram
+    ? `${vramUsedMb} / ${vramTotalMb} MB`
+    : hp
+    ? `${hp.ram_available_gb.toFixed(1)} / ${hp.ram_total_gb.toFixed(0)} GB RAM`
+    : `${vramUsedMb} / ${vramTotalMb} MB`;
 
   const handleOpenExplorer = async () => {
     try {
@@ -71,50 +106,105 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Hardware Telemetry Strip */}
-      <div className="hidden lg:flex items-center gap-3.5 bg-studio-800 border border-studio-600 px-3 py-1.5 rounded-lg text-xs shadow-studio-card">
-        {/* Encoder Pill */}
-        <div className="flex items-center gap-1.5 font-mono text-[11px]">
+      <div
+        ref={hwRef}
+        className="relative hidden lg:flex items-center gap-3.5 bg-studio-800 border border-studio-600 px-3 py-1.5 rounded-lg text-xs shadow-studio-card"
+      >
+        {/* Live Hardware Engine Pill + Details Popover */}
+        <button
+          type="button"
+          onClick={() => setShowHwPopover((prev) => !prev)}
+          aria-expanded={showHwPopover}
+          aria-label="Inspect detected hardware profile and encoder ladder"
+          className="flex items-center gap-1.5 font-mono text-[11px] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally-amber/60 rounded px-1 -mx-1"
+          title={hp?.tier_reason || "Click to inspect detected hardware specs and encoder ladder"}
+        >
           <span
-            className={`w-1.5 h-1.5 rounded-full ${
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               !hasTelemetry
                 ? "bg-tally-red"
                 : isDetectingStatus
                 ? "bg-tally-amber animate-pulse"
-                : isNvenc
+                : isHwAccelerated
                 ? "bg-tally-emerald"
                 : "bg-tally-amber"
             }`}
           />
-          <span className="text-studio-400">Encoder:</span>
-          <span className="text-studio-200 font-medium">
-            {!hasTelemetry
-              ? "Worker offline"
-              : isDetectingStatus
-              ? "Detecting GPU..."
-              : isNvenc
-              ? `NVENC (${modeTag})`
-              : `x264 CPU (${modeTag})`}
-          </span>
-        </div>
+          <span className="text-studio-200 font-medium whitespace-nowrap">{pillLabel}</span>
+        </button>
 
         <div className="h-3 w-[1px] bg-studio-600" />
 
-        {/* VRAM Meter */}
+        {/* VRAM / Unified RAM Meter */}
         <div className="flex items-center gap-2 font-mono text-[11px]">
-          <span className="text-studio-400">VRAM:</span>
-          <span className="tabular-nums text-studio-200">
-            {vramUsedMb} <span className="text-studio-400">/ {vramTotalMb} MB</span>
+          <span className="text-studio-400">{hasDedicatedVram ? "VRAM:" : "RAM:"}</span>
+          <span className="tabular-nums text-studio-200 whitespace-nowrap">
+            {memLabel}
           </span>
-          <div className="w-14 h-1.5 bg-studio-950 rounded-full overflow-hidden border border-studio-600">
-            <div
-              className="h-full bg-tally-amber transition-all duration-300"
-              style={{ width: `${Math.min(100, vramPct)}%` }}
-            />
-          </div>
-          <span className="tabular-nums text-[10px] text-studio-400">
-            {vramPct}%
-          </span>
+          {hasDedicatedVram && (
+            <>
+              <div className="w-14 h-1.5 bg-studio-950 rounded-full overflow-hidden border border-studio-600">
+                <div
+                  className="h-full bg-tally-amber transition-all duration-300"
+                  style={{ width: `${Math.min(100, vramPct)}%` }}
+                />
+              </div>
+              <span className="tabular-nums text-[10px] text-studio-400">
+                {vramPct}%
+              </span>
+            </>
+          )}
         </div>
+
+        {showHwPopover && hp && (
+          <div
+            role="region"
+            aria-label="Hardware profile details"
+            className="absolute left-0 top-full mt-2 w-80 bg-studio-900 border border-studio-600 rounded-xl p-3.5 shadow-2xl z-50 text-[11px] font-mono space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-studio-700">
+              <span className="text-studio-100 font-medium">{hp.badge_label}</span>
+              <span className="px-1.5 py-0.5 rounded bg-studio-800 border border-studio-600 text-tally-amber uppercase text-[10px]">
+                {hp.performance_mode}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-studio-400">
+              <div>
+                OS / Arch: <span className="text-studio-100">{hp.os_name} ({hp.arch})</span>
+              </div>
+              <div>
+                CPU Cores: <span className="text-studio-100 tabular-nums">{hp.physical_cores}P / {hp.logical_cores}L</span>
+              </div>
+              <div>
+                System RAM: <span className="text-studio-100 tabular-nums">{hp.ram_total_gb.toFixed(1)} GB</span>
+              </div>
+              <div>
+                GPU / VRAM: <span className="text-studio-100 tabular-nums">{hp.vram_total_mb > 0 ? `${hp.vram_total_mb} MB` : hp.gpu_vendor.toUpperCase()}</span>
+              </div>
+              <div className="col-span-2">
+                Encoder Ladder:{" "}
+                <span className="text-tally-emerald">{hp.verified_encoders.join(" → ")}</span>
+              </div>
+              <div className="col-span-2">
+                Whisper:{" "}
+                <span className="text-studio-100">
+                  {hp.whisper_backend} · {hp.whisper_model_size} ({hp.whisper_device} {hp.whisper_compute_type}, {hp.whisper_cpu_threads}T)
+                </span>
+              </div>
+              <div className="col-span-2">
+                Audio Shield:{" "}
+                <span className="text-studio-100">
+                  {hp.audio_shield_mode === "lightweight_ffmpeg"
+                    ? "Lightweight FFmpeg EQ"
+                    : `Demucs (${hp.demucs_device.toUpperCase()})`}
+                </span>
+              </div>
+            </div>
+            <p className="pt-1.5 border-t border-studio-800 text-[10px] text-studio-300 leading-relaxed">
+              {hp.tier_reason}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Action Controls */}

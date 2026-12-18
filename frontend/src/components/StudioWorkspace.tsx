@@ -39,6 +39,7 @@ interface StudioWorkspaceProps {
   onAnalyze: () => void;
   onAnalyzeLocal: () => void;
   localPickerAvailable: boolean;
+  pickerLabel?: string;
   localSelection: LocalSelection | null;
   setLocalSelection: (sel: LocalSelection | null) => void;
   audioTrackMode: string;
@@ -63,6 +64,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   onAnalyze,
   onAnalyzeLocal,
   localPickerAvailable,
+  pickerLabel,
   localSelection,
   setLocalSelection,
   audioTrackMode,
@@ -198,6 +200,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
       ) : (
         <LocalVideoPanel
           localPickerAvailable={localPickerAvailable}
+          pickerLabel={pickerLabel}
           selection={localSelection}
           setSelection={setLocalSelection}
           audioTrackMode={audioTrackMode}

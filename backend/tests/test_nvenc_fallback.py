@@ -39,6 +39,7 @@ def test_render_short_sync_falls_back_to_libx264_veryfast_on_nvenc_failure(
         target_out.write_bytes(b"ftypmp42mockdata")
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
 
+    monkeypatch.setattr("app.config.ViceClipSettings.verified_encoders", property(lambda self: ["h264_nvenc", "libx264"]))
     monkeypatch.setattr("app.core.nvenc_renderer._run_cmd", fake_run_cmd)
     monkeypatch.setattr("app.core.nvenc_renderer._verify_mp4_decodable", lambda p, ff: p.is_file())
 

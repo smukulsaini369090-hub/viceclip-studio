@@ -72,7 +72,7 @@ const HARDWARE_ROWS = [
   {
     spec: "GPU / Video Encoder",
     min: "Any CPU (libx264 + Whisper int8)",
-    rec: "NVIDIA RTX 3050 6GB+ (CUDA h264_nvenc)",
+    rec: "NVIDIA RTX 3050 6GB+ (NVENC) · Apple M1–M4 (VideoToolbox) · Intel QSV / AMD AMF",
   },
   {
     spec: "RAM & Free Disk",
@@ -289,7 +289,7 @@ export const OverviewLanding: React.FC<OverviewLandingProps> = ({
               :
             </p>
             <code className="block rounded bg-studio-900 border border-studio-800 px-2.5 py-1.5 font-metric text-[11px] text-studio-200 overflow-x-auto">
-              Get-FileHash .\ViceClip-Studio-Setup.exe -Algorithm SHA256
+              Get-FileHash .\ViceClipStudio.exe -Algorithm SHA256
             </code>
           </div>
         </div>
@@ -314,12 +314,16 @@ export const OverviewLanding: React.FC<OverviewLandingProps> = ({
             <div className="rounded-xl bg-studio-950 border border-studio-700 p-3.5 space-y-2 text-xs">
               <div className="flex items-center gap-1.5 font-mono text-studio-200 font-medium">
                 <Terminal className="w-3.5 h-3.5 text-tally-amber shrink-0" aria-hidden="true" />
-                <span>2-Command Launch (macOS / Linux)</span>
+                <span>macOS (Apple Silicon M1–M4 / Intel)</span>
               </div>
               <pre className="font-metric text-[11px] text-studio-300 overflow-x-auto leading-relaxed">
 {`unzip ViceClip-Studio-Portable.zip -d viceclip
-cd viceclip && chmod +x setup.sh start.sh && ./setup.sh && ./start.sh`}
+cd viceclip && chmod +x setup_macos.sh start_macos.command
+./setup_macos.sh && ./start_macos.command`}
               </pre>
+              <p className="text-[11px] text-studio-400">
+                Linux users: run <code className="text-studio-200">./setup.sh &amp;&amp; ./start.sh</code> instead.
+              </p>
             </div>
           </div>
 
