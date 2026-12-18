@@ -68,12 +68,18 @@ function Find-PythonCmd {
     )
     foreach ($candidate in $candidates) {
         try {
-            $parts = $candidate.Split(" ")
-            $cmdName = $parts[0]
-            if ($cmdName.Contains("\") -and -not (Test-Path $cmdName)) { continue }
-            $resolved = Get-Command $cmdName -ErrorAction SilentlyContinue
-            if ($resolved -and $resolved.Source -like "*WindowsApps*") { continue }
-            $cmdArgs = if ($parts.Length -gt 1) { $parts[1..($parts.Length - 1)] } else { @() }
+            if ($candidate.Contains("\")) {
+                if (-not (Test-Path $candidate)) { continue }
+                $cmdName = $candidate
+                $cmdArgs = @()
+            } else {
+                $parts = $candidate.Split(" ")
+                $cmdName = $parts[0]
+                $resolved = Get-Command $cmdName -ErrorAction SilentlyContinue
+                if (-not $resolved) { continue }
+                if ($resolved.Source -like "*WindowsApps*") { continue }
+                $cmdArgs = if ($parts.Length -gt 1) { $parts[1..($parts.Length - 1)] } else { @() }
+            }
             $ver = & $cmdName @cmdArgs --version 2>&1
             if ($LASTEXITCODE -eq 0 -and $ver -match "Python 3\.(\d+)" -and [int]$Matches[1] -ge 11) {
                 return @{ Cmd = $candidate; Version = $ver }
@@ -219,6 +225,15 @@ if ($ffPath) {
 $jsOk = (Get-Command node -ErrorAction SilentlyContinue) -or (Get-Command deno -ErrorAction SilentlyContinue)
 if (-not $jsOk) {
     [void](Install-WingetPackage -PackageId "DenoLand.Deno" -DisplayName "Deno JS runtime (for yt-dlp)")
+}
+
+$aria2Ok = Get-Command aria2c -ErrorAction SilentlyContinue
+if (-not $aria2Ok) {
+    if (Install-WingetPackage -PackageId "aria2.aria2" -DisplayName "aria2 Multi-Connection Downloader (optional)") {
+        Write-Ok "aria2 multi-connection downloader ready (16x parallel streams)"
+    } else {
+        Write-Warn "aria2 not installed (yt-dlp built-in 8x concurrent fragments remains active)."
+    }
 }
 
 $assetScript = Join-Path $ProjectRoot "backend\scripts\generate_default_assets.py"

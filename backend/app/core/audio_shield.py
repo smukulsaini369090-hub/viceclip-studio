@@ -144,6 +144,18 @@ def measure_audio_loudness_sync(media_path: str) -> Optional[dict]:
         return None
 
 
+_RUBBERBAND_AVAILABLE: Optional[bool] = None
+
+
+def _has_rubberband_filter(ffmpeg_bin: str) -> bool:
+    global _RUBBERBAND_AVAILABLE
+    if _RUBBERBAND_AVAILABLE is not None:
+        return _RUBBERBAND_AVAILABLE
+    res = _run_cmd([ffmpeg_bin, "-hide_banner", "-filters"], timeout=10)
+    _RUBBERBAND_AVAILABLE = res.returncode == 0 and " rubberband " in (res.stdout or "")
+    return _RUBBERBAND_AVAILABLE
+
+
 def master_broadcast_audio_sync(
     input_audio_path: str,
     output_audio_path: str,
@@ -161,7 +173,8 @@ def master_broadcast_audio_sync(
     dst = Path(output_audio_path).resolve()
     dst.parent.mkdir(parents=True, exist_ok=True)
 
-    pitch_stage = "rubberband=pitch=1.015:tempo=1.0," if transformative_pitch_shift else ""
+    use_pitch = transformative_pitch_shift and _has_rubberband_filter(ffmpeg_bin)
+    pitch_stage = "rubberband=pitch=1.015:tempo=1.0," if use_pitch else ""
     pre_chain = (
         f"aresample=48000,{pitch_stage}"
         "highpass=f=80,"
@@ -190,10 +203,14 @@ def master_broadcast_audio_sync(
         try:
             m_i = float(stats["input_i"])
             m_tp = float(stats["input_tp"])
+            m_lra = float(stats["input_lra"])
+            m_thr = float(stats["input_thresh"])
             m_off = float(stats["target_offset"])
             use_linear = (
                 math.isfinite(m_i) and m_i > -90.0
                 and math.isfinite(m_tp) and m_tp > -90.0
+                and math.isfinite(m_lra) and m_lra >= 0.0
+                and math.isfinite(m_thr) and m_thr > -99.0
                 and math.isfinite(m_off) and abs(m_off) < 50.0
             )
         except (TypeError, ValueError):
@@ -232,8 +249,11 @@ def master_broadcast_audio_sync(
         "-c:a", "aac", "-b:a", "192k",
         str(dst),
     ]
-    _run_cmd(fb_cmd, timeout=120)
-    return str(dst) if dst.is_file() else str(src)
+    fb_res = _run_cmd(fb_cmd, timeout=120)
+    if fb_res.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+        return str(dst)
+    logger.warning("Broadcast master fallback also failed (%d) — keeping source audio", fb_res.returncode)
+    return str(src)
 
 
 def mix_soundtrack_and_sfx(

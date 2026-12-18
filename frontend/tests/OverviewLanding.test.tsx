@@ -18,7 +18,7 @@ describe("OverviewLanding", () => {
 
     expect(screen.getByRole("link", { name: /Download Windows Installer/i })).toHaveAttribute(
       "href",
-      expect.stringContaining("ViceClip-Studio-Setup.exe")
+      expect.stringContaining("ViceClipStudio.exe")
     );
     expect(screen.getByRole("link", { name: /macOS \/ Linux \(\.zip\)/i })).toHaveAttribute(
       "href",

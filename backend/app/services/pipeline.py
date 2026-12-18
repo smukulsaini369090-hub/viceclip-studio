@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
 from pathlib import Path
 from typing import Callable, Coroutine, Optional
@@ -36,8 +37,8 @@ from app.core.dead_air import (
 from app.core.framing_engine import analyze_framing
 from app.core.gemini_brain import get_manual_prompt, run_viral_brain_api
 from app.core.nvenc_renderer import export_clip_with_dual_hook
-from app.core.signal_analyzer import analyse_signals
-from app.core.slicer import slice_clip_sync
+from app.core.signal_analyzer import analyse_signals, detect_audio_spikes, detect_visual_spikes
+from app.core.slicer import SlicedClip, slice_clip_sync, slice_local_clip_sync
 from app.core.transcriber import transcribe_audio
 from app.core.vision_zoom import (
     ZoomTarget,
@@ -45,11 +46,21 @@ from app.core.vision_zoom import (
     detect_easter_egg_coordinates,
     extract_keyframe_sync,
 )
-from app.core.vram_manager import get_vram_manager
-from app.core.yt_extractor import extract_video, normalize_video_id
+from app.core.vram_manager import GPUStage, get_vram_manager
+from app.core.yt_extractor import (
+    ExtractionResult,
+    YouTubeAuthRequiredError,
+    download_clip_section_1080p,
+    download_video_1080p,
+    extract_audio_and_meta,
+    extract_video,
+    fetch_comments_fast,
+    normalize_video_id,
+)
 from app.db.database import (
     build_clip_media_urls,
     cache_get_video,
+    cache_update_download_path,
     cache_upsert_video,
     clips_get_by_video,
     clips_save_candidates,
@@ -228,15 +239,46 @@ async def run_analysis_pipeline(
             "manual_prompt": manual_prompt,
         }
 
-    # 1. Download Video & Extract Metadata
-    await _emit(telemetry_cb, "extracting", "Downloading Media", 15.0, "Extracting video streams & comments via yt-dlp...")
-    extraction = await extract_video(url)
+    # 1. Zero-Full-Download Pass 1: Fetch Audio + Metadata only (~2-5s, no full MP4)
+    async def _dl_progress(label: str, pct: float, msg: str) -> None:
+        await _emit(telemetry_cb, "extracting", label, pct, msg)
 
-    # 2 & 3. Run CUDA Whisper transcription + CPU audio/visual spike analysis concurrently
-    await _emit(telemetry_cb, "whisper_gpu", "Whisper CUDA & Signal Fusion", 40.0, "Transcribing on GPU while detecting audio/visual spikes on CPU...")
-    transcript, (audio_spikes, visual_spikes) = await asyncio.gather(
-        transcribe_audio(extraction.audio_path, use_whisperx=opts.enable_whisperx),
-        analyse_signals(extraction.video_path, extraction.audio_path),
+    await _emit(telemetry_cb, "extracting", "Turbo Fetching Audio", 10.0, "Fetching audio stream & heatmap (zero full-video download)...")
+    meta = await extract_audio_and_meta(url, progress_cb=_dl_progress)
+
+    # 2. Overlap Whisper CUDA + Audio Spikes + Bounded Comments concurrently
+    await _emit(
+        telemetry_cb,
+        "whisper_gpu",
+        "Whisper CUDA + Signal Analysis",
+        28.0,
+        "Transcribing audio on GPU while scanning audio spikes & top comments...",
+    )
+    transcript, audio_spikes, comments = await asyncio.gather(
+        transcribe_audio(meta["audio_path"], use_whisperx=opts.enable_whisperx),
+        detect_audio_spikes(meta["audio_path"]),
+        fetch_comments_fast(video_id, max_comments=50, timeout_sec=12.0),
+    )
+
+    duration_sec = meta["duration_sec"]
+    if duration_sec > 0:
+        comments = [c for c in comments if 0.0 <= c.timestamp_sec <= duration_sec]
+
+    # Full 1080p video is fetched strictly on Render for selected 30-60s clips
+    visual_spikes: list[VisualSpike] = []
+
+    extraction = ExtractionResult(
+        video_id=video_id,
+        url=meta["url"],
+        title=meta["title"],
+        channel=meta["channel"],
+        duration_sec=duration_sec,
+        thumbnail_url=meta["thumbnail_url"],
+        video_path="",
+        audio_path=meta["audio_path"],
+        heatmap=meta["heatmap"],
+        comments=comments,
+        info_dict=meta["info_dict"],
     )
 
     # Save initial intelligence to SQLite Smart Cache
@@ -327,6 +369,214 @@ async def run_analysis_pipeline(
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# PASS 1 & PASS 2: ANALYZE LOCAL VIDEO FILE
+# ═══════════════════════════════════════════════════════════════════════════════
+
+async def run_local_analysis_pipeline(
+    *,
+    selection,
+    audio_track_mode: str = "auto_mix",
+    content_preset: str = "auto",
+    user_context_hint: Optional[str] = None,
+    settings: Optional[RenderSettings] = None,
+    telemetry_cb: TelemetryCallback = None,
+) -> dict:
+    """
+    Executes Pass 1 & Pass 2 for a local PC video file with zero YouTube / yt-dlp calls:
+      - Verifies source file still exists and is readable.
+      - Extracts lightweight analysis audio (`auto_mix` amix or selected stream index; silent fallback).
+      - Runs CUDA Whisper (skipped if silent) + librosa audio spikes + OpenCV visual spikes concurrently.
+      - Generates a normalized local excitement curve replacing YouTube Most Replayed heatmap.
+      - Calls Pass 2 Gemini Viral Brain (with heuristic + Manual Gemini Web fallbacks).
+    """
+    from app.services.local_extractor import (
+        build_local_heatmap_from_signals,
+        consume_selection_staging,
+        extract_local_audio_sync,
+    )
+
+    opts = settings or RenderSettings()
+    cfg = get_settings()
+    video_id = validate_safe_id(selection.video_id, "video_id")
+    src_path = Path(selection.canonical_path).resolve()
+    if not src_path.is_file() or not os.access(str(src_path), os.R_OK):
+        raise FileNotFoundError(
+            "Source video file not found at original path. Please restore or re-import."
+        )
+
+    cache_root = Path(cfg.cache_dir).resolve()
+    proj_cache_dir = (cache_root / video_id).resolve()
+    if not proj_cache_dir.is_relative_to(cache_root):
+        raise ValueError("Resolved project cache path escapes cache_dir")
+    proj_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    meta = selection.media_metadata
+    duration_sec = float(meta.duration_sec)
+    title = Path(selection.filename).stem or src_path.stem
+
+    await _emit(telemetry_cb, "extracting", "Preparing Local Video", 12.0, f"Inspecting & preparing audio from '{selection.filename}'...")
+
+    thumb_url = consume_selection_staging(selection.token, proj_cache_dir)
+    if not thumb_url and (proj_cache_dir / "cover_source.jpg").is_file():
+        thumb_url = f"/cache/{video_id}/cover_source.jpg"
+
+    analysis_audio_target = str((proj_cache_dir / "analysis_audio.m4a").resolve())
+    loop = asyncio.get_running_loop()
+    analysis_audio_path, has_real_audio = await loop.run_in_executor(
+        None,
+        lambda: extract_local_audio_sync(
+            str(src_path),
+            analysis_audio_target,
+            duration_sec=duration_sec,
+            audio_tracks=meta.audio_tracks,
+            audio_track_mode=audio_track_mode,
+        ),
+    )
+
+    # Run Whisper (skipped if silent video), audio spikes, and visual velocity spikes concurrently
+    await _emit(
+        telemetry_cb,
+        "whisper_gpu",
+        "Whisper CUDA + Signal Analysis" if has_real_audio else "Visual Action Analysis (Silent Video)",
+        35.0,
+        "Transcribing local audio & scanning audio/visual excitement spikes..."
+        if has_real_audio
+        else "No audio track detected — scanning visual motion spikes...",
+    )
+
+    if has_real_audio:
+        transcript, audio_spikes, visual_spikes = await asyncio.gather(
+            transcribe_audio(analysis_audio_path, use_whisperx=opts.enable_whisperx),
+            detect_audio_spikes(analysis_audio_path),
+            detect_visual_spikes(str(src_path)),
+        )
+    else:
+        transcript = []
+        audio_spikes = []
+        visual_spikes = await detect_visual_spikes(str(src_path))
+
+    heatmap = build_local_heatmap_from_signals(audio_spikes, visual_spikes, duration_sec)
+    comments: list[TimestampedComment] = []
+
+    cache_entry = {
+        "video_id": video_id,
+        "url": f"local://{video_id}",
+        "title": title,
+        "channel": "Local PC",
+        "duration_sec": duration_sec,
+        "thumbnail_url": thumb_url,
+        "transcript_json": [s.model_dump() if hasattr(s, "model_dump") else s for s in transcript],
+        "heatmap_json": [h.model_dump() if hasattr(h, "model_dump") else h for h in heatmap],
+        "comments_json": [],
+        "audio_spikes_json": [a.model_dump() if hasattr(a, "model_dump") else a for a in audio_spikes],
+        "visual_spikes_json": [v.model_dump() if hasattr(v, "model_dump") else v for v in visual_spikes],
+        "download_path": "",
+        "audio_path": analysis_audio_path,
+        "source_type": "local_file",
+        "local_file_path": str(src_path),
+        "local_storage_mode": selection.storage_mode,
+        "file_size_bytes": meta.file_size_bytes,
+        "media_metadata_json": meta.model_dump(),
+        "audio_track_mode": audio_track_mode,
+        "content_preset": content_preset,
+        "user_context_hint": (user_context_hint or "").strip() or None,
+    }
+    await cache_upsert_video(video_id, cache_entry)
+
+    top_winners = await vault_get_top_winners(limit=5)
+    manual_prompt = None
+    clips_list: list[dict] = []
+
+    if opts.manual_gemini_mode:
+        await _emit(telemetry_cb, "manual_gemini", "Manual Web Mode Active", 90.0, "Compiled local video analysis prompt for gemini.google.com")
+        manual_prompt = get_manual_prompt(
+            video_title=title,
+            video_channel="Local Video File",
+            video_duration_sec=duration_sec,
+            transcript_segments=transcript,
+            heatmap=heatmap,
+            comments=comments,
+            audio_spikes=audio_spikes,
+            visual_spikes=visual_spikes,
+            retention_vault_winners=top_winners,
+            source_type="local_file",
+            content_preset=content_preset,
+            user_context_hint=user_context_hint,
+        )
+    else:
+        await _emit(telemetry_cb, "viral_brain", "Gemini Viral Reasoning", 80.0, "Scoring viral highlights for your local video...")
+        try:
+            brain_response = await run_viral_brain_api(
+                video_title=title,
+                video_channel="Local Video File",
+                video_duration_sec=duration_sec,
+                transcript_segments=transcript,
+                heatmap=heatmap,
+                comments=comments,
+                audio_spikes=audio_spikes,
+                visual_spikes=visual_spikes,
+                retention_vault_winners=top_winners,
+                source_type="local_file",
+                content_preset=content_preset,
+                user_context_hint=user_context_hint,
+            )
+            clips_dicts = [c.model_dump() for c in brain_response.clips]
+            await clips_save_candidates(video_id, clips_dicts)
+            clips_list = await clips_get_by_video(video_id)
+        except Exception as exc:
+            logger.error("Gemini API call failed for local video %s (%s). Using heuristic signal fallback.", video_id, exc)
+            from app.core.heuristic_clips import generate_heuristic_clips
+
+            heuristic_candidates = generate_heuristic_clips(
+                video_id=video_id,
+                video_title=title,
+                duration_sec=duration_sec,
+                transcript=transcript,
+                audio_spikes=audio_spikes,
+                visual_spikes=visual_spikes,
+                heatmap=heatmap,
+                source_type="local_file",
+                content_preset=content_preset,
+            )
+            clips_dicts = [c.model_dump() for c in heuristic_candidates]
+            await clips_save_candidates(video_id, clips_dicts)
+            clips_list = await clips_get_by_video(video_id)
+            manual_prompt = get_manual_prompt(
+                video_title=title,
+                video_channel="Local Video File",
+                video_duration_sec=duration_sec,
+                transcript_segments=transcript,
+                heatmap=heatmap,
+                comments=comments,
+                audio_spikes=audio_spikes,
+                visual_spikes=visual_spikes,
+                retention_vault_winners=top_winners,
+                source_type="local_file",
+                content_preset=content_preset,
+                user_context_hint=user_context_hint,
+            )
+
+    await _emit(telemetry_cb, "complete", "Analysis Complete", 100.0, f"Local analysis ready: {len(clips_list)} candidate clips found.")
+
+    return {
+        "cached": False,
+        "video_id": video_id,
+        "source_type": "local_file",
+        "local_storage_mode": selection.storage_mode,
+        "title": title,
+        "channel": "Local PC",
+        "duration_sec": duration_sec,
+        "thumbnail_url": thumb_url,
+        "download_path": "",
+        "audio_path": analysis_audio_path,
+        "stream_url": f"/api/ingest/local/stream/{video_id}",
+        "media_metadata": meta.model_dump(),
+        "clips": clips_list,
+        "manual_prompt": manual_prompt,
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # PASS 3 & PASS 4: RENDER CLIP
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -375,19 +625,163 @@ async def run_render_pipeline(
 
     await clips_update_status(clip_db_id, "rendering")
 
-    # 1. Pass 3: Lossless Slice with 1.5s Pre-Roll
-    await _emit(telemetry_cb, "lossless_slice", "Lossless Keyframe Slicing", 10.0, f"Extracting clip interval [{start_sec:.1f}s - {end_sec:.1f}s] with pre-roll buffer...")
-    slice_data = slice_clip_sync(
-        source_video=cached["download_path"],
-        source_audio=cached["audio_path"],
-        clip_id=clip_id,
-        start_sec=start_sec,
-        end_sec=end_sec,
-        output_dir=str(clip_out_dir),
-        pre_roll_sec=1.5,
-        post_roll_sec=1.0,
-        snap_to_scenes=opts.enable_scene_detect,
-    )
+    is_local_source = cached.get("source_type") == "local_file"
+    protected_original: Optional[Path] = None
+    if is_local_source and cached.get("local_storage_mode") == "reference" and cached.get("local_file_path"):
+        try:
+            protected_original = Path(cached["local_file_path"]).resolve()
+        except OSError:
+            protected_original = None
+
+    # 1. Pass 3: Local Zero-Copy Slice (if local_file) OR YouTube Cache/Section Slice
+    try:
+        if is_local_source:
+            local_src = (cached.get("local_file_path") or "").strip()
+            if not local_src or not Path(local_src).is_file():
+                raise FileNotFoundError(
+                    "Source video file not found at original path. Please restore or re-import."
+                )
+            await _emit(
+                telemetry_cb,
+                "lossless_slice",
+                "Slicing Local Video",
+                10.0,
+                f"Slicing [{start_sec:.1f}s - {end_sec:.1f}s] directly from local file (CFR normalized)...",
+            )
+            raw_meta = cached.get("media_metadata_json") or "{}"
+            parsed_meta = json.loads(raw_meta) if isinstance(raw_meta, str) else raw_meta
+            audio_mode = str(cached.get("audio_track_mode") or "auto_mix")
+            slice_loop = asyncio.get_running_loop()
+
+            if cfg.nvenc_ok:
+                async with get_vram_manager().acquire_gpu(GPUStage.NVENC_RENDER):
+                    slice_data = await slice_loop.run_in_executor(
+                        None,
+                        lambda: slice_local_clip_sync(
+                            source_video=local_src,
+                            clip_id=clip_id,
+                            start_sec=start_sec,
+                            end_sec=end_sec,
+                            output_dir=str(clip_out_dir),
+                            media_metadata=parsed_meta if isinstance(parsed_meta, dict) else None,
+                            audio_track_mode=audio_mode,
+                            pre_roll_sec=1.5,
+                            post_roll_sec=1.0,
+                            snap_to_scenes=opts.enable_scene_detect,
+                            use_nvenc=True,
+                        ),
+                    )
+            else:
+                slice_data = await slice_loop.run_in_executor(
+                    None,
+                    lambda: slice_local_clip_sync(
+                        source_video=local_src,
+                        clip_id=clip_id,
+                        start_sec=start_sec,
+                        end_sec=end_sec,
+                        output_dir=str(clip_out_dir),
+                        media_metadata=parsed_meta if isinstance(parsed_meta, dict) else None,
+                        audio_track_mode=audio_mode,
+                        pre_roll_sec=1.5,
+                        post_roll_sec=1.0,
+                        snap_to_scenes=opts.enable_scene_detect,
+                        use_nvenc=False,
+                    ),
+                )
+        else:
+            cached_dl = (cached.get("download_path") or "").strip()
+            disk_mp4 = str((Path(cfg.cache_dir) / video_id / f"{video_id}.mp4").resolve())
+            full_source_video = cached_dl if (cached_dl and os.path.isfile(cached_dl)) else (
+                disk_mp4 if os.path.isfile(disk_mp4) else ""
+            )
+
+            if full_source_video:
+                await _emit(telemetry_cb, "lossless_slice", "Lossless Keyframe Slicing", 10.0, f"Extracting clip interval [{start_sec:.1f}s - {end_sec:.1f}s] from local cache...")
+                slice_data = slice_clip_sync(
+                    source_video=full_source_video,
+                    source_audio=cached["audio_path"],
+                    clip_id=clip_id,
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                    output_dir=str(clip_out_dir),
+                    pre_roll_sec=1.5,
+                    post_roll_sec=1.0,
+                    snap_to_scenes=opts.enable_scene_detect,
+                )
+            else:
+                slice_start = max(0.0, float(start_sec) - 1.5)
+                slice_end = float(end_sec) + 1.0
+                total_slice_dur = max(1.0, slice_end - slice_start)
+                section_mp4 = str((clip_out_dir / f"{clip_id}_slice.mp4").resolve())
+                section_m4a = str((clip_out_dir / f"{clip_id}_slice.m4a").resolve())
+
+                await _emit(
+                    telemetry_cb,
+                    "lossless_slice",
+                    "Downloading 1080p Clip Section",
+                    10.0,
+                    f"Fetching only [{slice_start:.1f}s - {slice_end:.1f}s] in 1080p (zero full download)...",
+                )
+                section_ok = False
+                try:
+                    await download_clip_section_1080p(video_id, slice_start, slice_end, section_mp4)
+                    section_ok = os.path.isfile(section_mp4) and os.path.getsize(section_mp4) > 0
+                except YouTubeAuthRequiredError:
+                    raise
+                except Exception as sec_exc:
+                    logger.warning(
+                        "Section-only 1080p fetch failed for %s (%s) — falling back to multi-connection cached 1080p download",
+                        video_id,
+                        sec_exc,
+                    )
+
+                if section_ok:
+                    cached_audio = (cached.get("audio_path") or "").strip()
+                    audio_src = cached_audio if (cached_audio and os.path.isfile(cached_audio)) else section_mp4
+                    audio_offset = slice_start if audio_src != section_mp4 else 0.0
+                    _extract_audio_window_sync(audio_src, section_m4a, audio_offset, total_slice_dur)
+
+                    slice_data = SlicedClip(
+                        clip_id=clip_id,
+                        video_path=section_mp4,
+                        audio_path=section_m4a,
+                        source_start_sec=float(start_sec),
+                        source_end_sec=float(end_sec),
+                        slice_start_sec=slice_start,
+                        relative_start_sec=float(start_sec) - slice_start,
+                        relative_end_sec=float(end_sec) - slice_start,
+                        target_duration_sec=max(1.0, float(end_sec) - float(start_sec)),
+                        total_slice_duration_sec=total_slice_dur,
+                    )
+                else:
+                    await _emit(
+                        telemetry_cb,
+                        "lossless_slice",
+                        "Caching 1080p Source Fallback",
+                        12.0,
+                        "Section range blocked by remote server — caching 1080p source once for instant multi-clip slicing...",
+                    )
+                    fallback_mp4 = await download_video_1080p(
+                        video_id,
+                        (Path(cfg.cache_dir) / video_id).resolve(),
+                        audio_path=(cached.get("audio_path") or "").strip(),
+                    )
+                    await cache_update_download_path(video_id, fallback_mp4)
+                    slice_data = slice_clip_sync(
+                        source_video=fallback_mp4,
+                        source_audio=cached["audio_path"],
+                        clip_id=clip_id,
+                        start_sec=start_sec,
+                        end_sec=end_sec,
+                        output_dir=str(clip_out_dir),
+                        pre_roll_sec=1.5,
+                        post_roll_sec=1.0,
+                        snap_to_scenes=opts.enable_scene_detect,
+                    )
+    except Exception as slice_exc:
+        await clips_update_status(clip_db_id, "failed")
+        await _emit(telemetry_cb, "error", "Slice / Section Fetch Failed", 0.0, str(slice_exc)[:200] or "Could not prepare video slice for render.")
+        raise
 
     current_audio = slice_data.audio_path
     current_duration = slice_data.target_duration_sec
@@ -637,8 +1031,21 @@ async def run_render_pipeline(
 
         await _emit(telemetry_cb, "nvenc_render", "NVENC GPU Rendering", 92.0, "Encoding single-pass 1080x1920 MP4 via h264_nvenc...")
 
-        upload_kit_data = json.loads(target_clip.get("upload_kit_json", "{}"))
-        best_cover_time = upload_kit_data.get("best_cover_timestamp_sec", best_visual_spike or 1.5)
+        try:
+            upload_kit_data = json.loads(target_clip.get("upload_kit_json") or "{}")
+            if not isinstance(upload_kit_data, dict):
+                upload_kit_data = {}
+        except (TypeError, json.JSONDecodeError):
+            upload_kit_data = {}
+        raw_cover_ts = upload_kit_data.get("best_cover_timestamp_sec")
+        try:
+            cover_ts_num = float(raw_cover_ts) if raw_cover_ts is not None else float(best_visual_spike or 1.5)
+        except (TypeError, ValueError):
+            cover_ts_num = float(best_visual_spike or 1.5)
+        # Convert absolute source timestamps cleanly into clip-relative seconds
+        if cover_ts_num > current_duration and eff_start > 0 and cover_ts_num >= eff_start:
+            cover_ts_num = cover_ts_num - eff_start
+        best_cover_time = max(0.1, min(cover_ts_num, max(0.2, current_duration - 0.3)))
         words_per_phrase = 1 if getattr(opts, "caption_density", "opus_3") == "slam_1" else 3
 
         render_result = await export_clip_with_dual_hook(
@@ -693,21 +1100,42 @@ async def run_render_pipeline(
             "encoder_used": render_result.encoder_used,
             **media_urls,
         }
+    except Exception:
+        await clips_update_status(clip_db_id, "failed")
+        await _emit(telemetry_cb, "error", "Render Failed", 0.0, "Clip export encountered an error. You can retry anytime.")
+        raise
     finally:
-        # Automatic SSD hygiene: clean intermediate files for this clip, keep only final deliverables
-        keep_names = {
-            f"{clip_id}_variant_A.mp4",
-            f"{clip_id}_variant_B.mp4",
-            f"{clip_id}_cover.png",
+        # Strict allowlist cleanup for THIS clip only (never collides across prefix-matching clip IDs
+        # and NEVER touches a user's reference original source file).
+        from app.core.proc_utils import safe_unlink_retry
+
+        intermediate_names = {
+            f"{clip_id}_slice.mp4",
+            f"{clip_id}_slice.m4a",
+            f"{clip_id}_active_audio.m4a",
+            f"{clip_id}_commentary_voice.wav",
+            f"{clip_id}_commentary_voice.mp3",
+            f"{clip_id}_commentary_mixed.m4a",
+            f"{clip_id}_sfx_mixed.m4a",
+            f"{clip_id}_mastered.m4a",
+            f"{clip_id}_subs_a.ass",
+            f"{clip_id}_subs_b.ass",
+            f"{clip_id}_deadair_cut.mp4",
+            f"{clip_id}_deadair_cut.m4a",
+            f".{clip_id}_slice.mp4.tmp.mp4",
+            f".{clip_id}_slice.m4a.tmp.m4a",
         }
         try:
-            for item in clip_out_dir.iterdir():
-                if item.is_file() and item.name.startswith(f"{clip_id}_") and item.name not in keep_names:
+            for name in intermediate_names:
+                cand = clip_out_dir / name
+                if not cand.is_file():
+                    continue
+                if protected_original is not None:
                     try:
-                        item.unlink()
+                        if cand.resolve() == protected_original:
+                            continue
                     except OSError:
-                        pass
-                elif item.is_dir() and item.name == "htdemucs":
-                    shutil.rmtree(item, ignore_errors=True)
-        except OSError:
-            pass
+                        continue
+                safe_unlink_retry(cand)
+        except OSError as exc:
+            logger.debug("Cleanup scan skipped for %s: %s", clip_id, exc)

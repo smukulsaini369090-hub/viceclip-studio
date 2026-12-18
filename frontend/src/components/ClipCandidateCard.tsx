@@ -52,6 +52,7 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
     : Math.round(clip.virality_score || 0);
 
   const isCompleted = clip.status === "completed";
+  const isFailed = clip.status === "failed";
   const media = getClipMediaUrls(clip, videoId);
   const hasRenderedMedia = isCompleted || Boolean(media.downloadAUrl || media.previewAUrl);
 
@@ -80,6 +81,11 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
           {clip.needs_easter_egg_zoom && (
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-tally-amber/10 border border-tally-amber/30 text-tally-amber font-medium">
               Zoom detail
+            </span>
+          )}
+          {isFailed && !isRendering && (
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 font-medium">
+              Failed
             </span>
           )}
         </div>
@@ -225,6 +231,11 @@ export const ClipCandidateCard: React.FC<ClipCandidateCardProps> = ({
               <>
                 <CheckCircle className="w-3.5 h-3.5" />
                 <span>Re-export</span>
+              </>
+            ) : isFailed ? (
+              <>
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Retry render</span>
               </>
             ) : (
               <>

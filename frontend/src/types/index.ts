@@ -103,6 +103,48 @@ export interface VisualSpike {
   description: string;
 }
 
+export type ContentPreset = "auto" | "gaming" | "podcast" | "vlog" | "tutorial";
+
+export interface LocalAudioTrack {
+  index: number;
+  stream_index: number;
+  codec: string;
+  channels: number;
+  language: string;
+  title: string;
+}
+
+export interface LocalMediaMetadata {
+  duration_sec: number;
+  width: number;
+  height: number;
+  fps: number;
+  r_frame_rate: string;
+  avg_frame_rate: string;
+  video_codec: string;
+  file_size_bytes: number;
+  rotation: number;
+  is_vfr: boolean;
+  audio_tracks: LocalAudioTrack[];
+}
+
+export interface LocalCapabilities {
+  local_picker_available: boolean;
+  worker_mode: string;
+  max_upload_mb: number;
+  supported_extensions: string[];
+}
+
+export interface LocalSelection {
+  selection_token: string;
+  video_id: string;
+  filename: string;
+  storage_mode: "reference" | "uploaded";
+  size_bytes: number;
+  media_metadata: LocalMediaMetadata;
+  preview_url?: string | null;
+}
+
 export interface CachedVideo {
   video_id: string;
   url: string;
@@ -110,6 +152,10 @@ export interface CachedVideo {
   channel: string;
   duration_sec: number;
   thumbnail_url: string;
+  source_type?: "youtube" | "local_file";
+  local_storage_mode?: "reference" | "uploaded" | null;
+  file_size_bytes?: number | null;
+  content_preset?: ContentPreset | null;
   created_at: string;
   updated_at: string;
 }
@@ -140,6 +186,7 @@ export interface SystemStatus {
   workspace_dir: string;
   worker_mode?: string;
   auth_required?: boolean;
+  local_picker_available?: boolean;
 }
 
 export interface GeminiTestResult {

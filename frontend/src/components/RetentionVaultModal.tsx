@@ -18,6 +18,8 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
   const [entries, setEntries] = useState<RetentionVaultEntry[]>([]);
   const [winners, setWinners] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // New Log Form
   const [titleHook, setTitleHook] = useState("");
@@ -37,6 +39,8 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
       setEntries(resAll.entries);
       setWinners(resWinners.winners);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load vault data.";
+      setErrorMsg(msg);
       console.error("Failed to load vault data", err);
     } finally {
       setIsLoading(false);
@@ -53,8 +57,9 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!titleHook.trim()) return;
-
+    if (!titleHook.trim() || isSubmitting) return;
+    setIsSubmitting(true);
+    setErrorMsg(null);
     try {
       await logVaultEntry({
         clip_id: `manual_${Date.now()}`,
@@ -78,15 +83,22 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
 
       await fetchData();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to log vault entry.";
+      setErrorMsg(msg);
       console.error("Failed to log vault entry", err);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleDelete = async (id: number) => {
+    setErrorMsg(null);
     try {
       await deleteVaultEntry(id);
       await fetchData();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to delete vault entry.";
+      setErrorMsg(msg);
       console.error("Failed to delete entry", err);
     }
   };
@@ -233,13 +245,21 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
               </div>
             </div>
 
-            <div className="flex justify-end pt-1">
+            <div className="flex items-center justify-between pt-1 gap-2">
+              {errorMsg ? (
+                <span role="alert" className="text-[11px] font-mono text-tally-red truncate">
+                  {errorMsg}
+                </span>
+              ) : (
+                <span />
+              )}
               <button
                 type="submit"
-                className="px-4 py-2 bg-tally-amber hover:bg-amber-400 text-studio-950 font-medium font-mono text-xs rounded flex items-center gap-1.5 transition-colors shadow-sm"
+                disabled={isSubmitting || isLoading}
+                className="px-4 py-2 bg-tally-amber hover:bg-amber-400 disabled:opacity-50 text-studio-950 font-medium font-mono text-xs rounded flex items-center gap-1.5 transition-colors shadow-sm shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Log to vault</span>
+                <span>{isSubmitting ? "Saving…" : "Log to vault"}</span>
               </button>
             </div>
           </form>
@@ -247,8 +267,8 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
           {/* Historical Analytics Table */}
           <div className="space-y-2">
             <div className="text-xs font-mono text-studio-400">Logged clips ({entries.length}):</div>
-            <div className="border border-studio-800 rounded overflow-hidden">
-              <table className="w-full text-left text-xs font-mono">
+            <div className="border border-studio-800 rounded overflow-x-auto">
+              <table className="w-full min-w-[560px] text-left text-xs font-mono">
                 <thead className="bg-studio-950 text-studio-400 border-b border-studio-800">
                   <tr>
                     <th className="p-2.5">Title / Hook</th>
@@ -270,6 +290,7 @@ export const RetentionVaultModal: React.FC<RetentionVaultModalProps> = ({
                       <td className="p-2.5 text-right">
                         <button
                           type="button"
+                          aria-label={`Delete vault entry ${entry.title_hook || entry.id}`}
                           onClick={() => entry.id && handleDelete(entry.id)}
                           className="p-1 text-studio-500 hover:text-tally-red transition-colors"
                         >

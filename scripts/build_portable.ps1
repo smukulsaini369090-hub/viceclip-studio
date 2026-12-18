@@ -13,8 +13,15 @@ $StageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("viceclip_pkg_" + [Guid
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
-$ExcludeDirs = @(".git", ".venv", "venv", "node_modules", ".next", "cache", "output", "dist", "__pycache__")
-$ExcludeFiles = @(".env", "*.mp4", "*.m4a", "*.wav", "*.db", "*.db-shm", "*.db-wal", "*cookies*.txt", "cookies.txt")
+$ExcludeDirs = @(
+    ".git", ".venv", "venv", "node_modules", ".next", "cache", "output", "dist",
+    "__pycache__", "models", ".agents", ".ruff_cache", ".pytest_cache", "frontend\out"
+)
+$ExcludeFiles = @(
+    ".env", ".env.*", "*.mp4", "*.m4a", "*.wav", "*.db", "*.db-shm", "*.db-wal",
+    "*cookies*.txt", "cookies.txt", "*.onnx", "*.bin", "*.pt", "*.pth", "*.safetensors",
+    "*.key", "*.pem", "*.p12", "*.log", "tsconfig.tsbuildinfo"
+)
 
 try {
     $roboArgs = @(

@@ -71,31 +71,35 @@ def extract_cover_thumbnail_sync(
         from PIL import Image
 
         cap = cv2.VideoCapture(resolved_video)
-        if cap.isOpened():
-            fps = cap.get(cv2.CAP_PROP_FPS) or 60.0
-            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-            dur = (total_frames / fps) if total_frames > 0 else max(safe_ts + 1.0, 3.0)
-            candidates_t = [
-                max(0.15, min(max(0.20, dur - 0.15), safe_ts + offset))
-                for offset in (-0.60, -0.30, 0.0, 0.30, 0.60)
-            ]
-            best_score = -1.0
-            best_frame = None
-            for ct in candidates_t:
-                cap.set(cv2.CAP_PROP_POS_MSEC, ct * 1000.0)
-                ok, frame = cap.read()
-                if not ok or frame is None:
-                    continue
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-                if sharpness > best_score:
-                    best_score = sharpness
-                    best_frame = frame
+        try:
+            if cap.isOpened():
+                fps = cap.get(cv2.CAP_PROP_FPS) or 60.0
+                if fps <= 0 or not (fps == fps):
+                    fps = 60.0
+                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                dur = (total_frames / fps) if total_frames > 0 else max(safe_ts + 1.0, 3.0)
+                candidates_t = [
+                    max(0.15, min(max(0.20, dur - 0.15), safe_ts + offset))
+                    for offset in (-0.60, -0.30, 0.0, 0.30, 0.60)
+                ]
+                best_score = -1.0
+                best_frame = None
+                for ct in candidates_t:
+                    cap.set(cv2.CAP_PROP_POS_MSEC, ct * 1000.0)
+                    ok, frame = cap.read()
+                    if not ok or frame is None:
+                        continue
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+                    if sharpness > best_score:
+                        best_score = sharpness
+                        best_frame = frame
+                if best_frame is not None:
+                    Image.fromarray(cv2.cvtColor(best_frame, cv2.COLOR_BGR2RGB)).save(out_file, format="PNG")
+                    extracted_sharp = out_file.is_file()
+                    logger.info("Laplacian sharpest cover selected (score=%.1f around %.2fs)", best_score, safe_ts)
+        finally:
             cap.release()
-            if best_frame is not None:
-                Image.fromarray(cv2.cvtColor(best_frame, cv2.COLOR_BGR2RGB)).save(out_file, format="PNG")
-                extracted_sharp = out_file.is_file()
-                logger.info("Laplacian sharpest cover selected (score=%.1f around %.2fs)", best_score, safe_ts)
     except Exception as exc:
         logger.debug("Laplacian cover scoring fallback to single-frame FFmpeg: %s", exc)
 
@@ -112,8 +116,15 @@ def extract_cover_thumbnail_sync(
         res = _run_cmd(cmd, timeout=30)
         if res.returncode != 0 or not out_file.is_file():
             logger.warning("Cover extraction failed: %s. Retrying at t=0.5s...", res.stderr)
-            cmd[3] = "0.500"
-            _run_cmd(cmd, timeout=30)
+            retry_cmd = [
+                settings.ffmpeg_path, "-y", "-loglevel", "error",
+                "-ss", "0.500",
+                "-i", resolved_video,
+                "-frames:v", "1",
+                "-q:v", "2",
+                str(out_file),
+            ]
+            _run_cmd(retry_cmd, timeout=30)
 
     # Subtle high-contrast CTR cover title badge when title is supplied
     if cover_title and cover_title.strip() and out_file.is_file():
@@ -646,7 +657,7 @@ async def export_clip_with_dual_hook(
             )
 
         # Extract Cover PNG from Variant A with safe timestamp bounds + CTR headline badge
-        safe_cover_ts = max(0.1, min(best_cover_sec, max(0.2, clip_duration_sec - 0.3)))
+        safe_cover_ts = max(0.1, min(float(best_cover_sec or 1.5), max(0.2, clip_duration_sec - 0.3)))
         await loop.run_in_executor(
             None,
             extract_cover_thumbnail_sync,

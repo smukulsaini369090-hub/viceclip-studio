@@ -11,13 +11,15 @@ exact seconds so the Viral Brain can correlate fan-flagged moments.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 from app.config import get_settings
 from app.db.models import HeatmapPoint, TimestampedComment
@@ -284,87 +286,543 @@ class ExtractionResult:
         }
 
 
-async def extract_video(
+ProgressCallback = Optional[Callable[[str, float, str], Awaitable[None]]]
+
+
+def find_aria2c_binary() -> Optional[str]:
+    """Locate aria2c executable on PATH or common Windows WinGet package locations."""
+    found = shutil.which("aria2c")
+    if found:
+        return found
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            winget_pkgs = Path(local_app) / "Microsoft" / "WinGet" / "Packages"
+            if winget_pkgs.is_dir():
+                for candidate in winget_pkgs.glob("aria2.aria2*/**/aria2c.exe"):
+                    if candidate.is_file():
+                        return str(candidate)
+    return None
+
+
+def _detect_js_runtimes() -> dict:
+    js_runtimes: dict = {}
+    if shutil.which("deno"):
+        js_runtimes["deno"] = {}
+    if shutil.which("node"):
+        js_runtimes["node"] = {}
+    return js_runtimes
+
+
+def _format_speed(speed_bps: Optional[float]) -> str:
+    if not speed_bps or speed_bps <= 0:
+        return ""
+    mbps = speed_bps / (1024.0 * 1024.0)
+    if mbps >= 1.0:
+        return f"{mbps:.1f} MB/s"
+    return f"{speed_bps / 1024.0:.0f} KB/s"
+
+
+def _format_eta(eta_sec: Optional[float]) -> str:
+    if eta_sec is None or eta_sec < 0:
+        return ""
+    secs = int(eta_sec)
+    mins, rem = divmod(secs, 60)
+    return f"{mins:02d}:{rem:02d}"
+
+
+def make_progress_hook(
+    loop: asyncio.AbstractEventLoop,
+    progress_cb: ProgressCallback,
+    *,
+    label: str = "Downloading Media",
+    base_pct: float = 15.0,
+    span_pct: float = 25.0,
+    min_interval_sec: float = 0.35,
+):
+    """Build a thread-safe yt-dlp progress_hook throttled to avoid WebSocket spam."""
+    last_emit = 0.0
+
+    def _dispatch(pct: float, msg: str) -> None:
+        if progress_cb is None:
+            return
+        try:
+            task = asyncio.ensure_future(progress_cb(label, pct, msg))
+            task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        except Exception:
+            pass
+
+    def _hook(d: dict) -> None:
+        nonlocal last_emit
+        if progress_cb is None or loop.is_closed():
+            return
+        status = d.get("status")
+        if status == "downloading":
+            now = time.monotonic()
+            if now - last_emit < min_interval_sec:
+                return
+            last_emit = now
+
+            downloaded = float(d.get("downloaded_bytes") or 0.0)
+            total = float(d.get("total_bytes") or d.get("total_bytes_estimate") or 0.0)
+            frac = min(1.0, max(0.0, downloaded / total)) if total > 0 else 0.0
+            pct = round(base_pct + frac * span_pct, 1)
+
+            parts = [f"{label}: {frac * 100:.0f}%"] if total > 0 else [f"{label}..."]
+            spd = _format_speed(d.get("speed"))
+            if spd:
+                parts.append(spd)
+            eta = _format_eta(d.get("eta"))
+            if eta:
+                parts.append(f"ETA {eta}")
+            msg = " · ".join(parts)
+
+            try:
+                loop.call_soon_threadsafe(_dispatch, pct, msg)
+            except RuntimeError:
+                pass
+        elif status == "finished":
+            pct = round(base_pct + span_pct, 1)
+            try:
+                loop.call_soon_threadsafe(_dispatch, pct, f"{label}: Stream ready")
+            except RuntimeError:
+                pass
+
+    return _hook
+
+
+def build_ytdlp_base_opts(
+    settings: object,
+    *,
+    js_runtimes: Optional[dict] = None,
+    use_aria2c: bool = True,
+    progress_hooks: Optional[list] = None,
+) -> dict:
+    """Build tuned yt-dlp options with parallel fragments, 10MB chunks, and optional aria2c."""
+    opts: dict = {
+        "quiet": True,
+        "no_warnings": True,
+        "overwrites": False,
+        "retries": 5,
+        "fragment_retries": 5,
+        "file_access_retries": 3,
+        "extractor_retries": 3,
+        "socket_timeout": 15,
+        "concurrent_fragment_downloads": 8,
+        "http_chunk_size": 10_485_760,
+        "postprocessors": [],
+    }
+    if js_runtimes:
+        opts["js_runtimes"] = js_runtimes
+    if progress_hooks:
+        opts["progress_hooks"] = progress_hooks
+    if use_aria2c:
+        aria2_bin = find_aria2c_binary()
+        if aria2_bin:
+            opts["external_downloader"] = {"default": aria2_bin}
+            opts["external_downloader_args"] = {
+                "aria2c": [
+                    "-x", "16",
+                    "-s", "16",
+                    "-k", "4M",
+                    "--min-split-size=1M",
+                    "--summary-interval=0",
+                    "--console-log-level=warn",
+                ]
+            }
+    apply_ytdlp_auth_options(opts, settings)
+    return opts
+
+
+def _run_ydl_with_fallback(yt_dlp_mod, opts_factory: Callable[[bool], dict], canonical_url: str, *, download: bool = True) -> dict:
+    """
+    Run yt-dlp with aria2c acceleration when available, automatically falling back to:
+      1) native yt-dlp concurrency (no aria2c),
+      2) fresh extraction without http_chunk_size (bypasses DASH range 403s),
+      3) web/web_safari player client fallback on transient YouTube 403/format blocks.
+    """
+    aria2_available = bool(find_aria2c_binary())
+    strategies: list[tuple[bool, str]] = []
+    if aria2_available:
+        strategies.append((True, "default"))
+    strategies.extend([(False, "default"), (False, "no_chunk"), (False, "web_fallback")])
+
+    last_exc: Optional[Exception] = None
+    for idx, (attempt_aria2, profile) in enumerate(strategies):
+        opts = opts_factory(attempt_aria2)
+        if profile == "no_chunk":
+            opts.pop("http_chunk_size", None)
+            opts["overwrites"] = True
+        elif profile == "web_fallback":
+            opts.pop("http_chunk_size", None)
+            opts["overwrites"] = True
+            ext_args = dict(opts.get("extractor_args") or {})
+            yt_args = dict(ext_args.get("youtube") or {})
+            yt_args["player_client"] = ["web", "web_safari"]
+            ext_args["youtube"] = yt_args
+            opts["extractor_args"] = ext_args
+
+        try:
+            with yt_dlp_mod.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(canonical_url, download=download)
+        except Exception as exc:
+            last_exc = exc
+            mapped = _map_ytdlp_auth_error(exc)
+            if mapped is not None:
+                raise mapped from exc
+
+            low = str(exc).lower()
+            if "video is unavailable" in low or "private video" in low or "video unavailable" in low:
+                raise
+
+            is_transient_403 = ("403" in low or "forbidden" in low or "requested format" in low)
+            has_next = idx + 1 < len(strategies)
+            if attempt_aria2 and has_next:
+                logger.warning("aria2c download attempt failed (%s) — falling back to native yt-dlp concurrency", exc)
+                continue
+            if is_transient_403 and has_next:
+                logger.warning("YouTube transient %s during '%s' — retrying with fallback profile", exc, profile)
+                continue
+            raise
+
+    if last_exc is not None:
+        raise last_exc
+    return {}
+
+
+async def extract_audio_and_meta(
     url: str,
     *,
-    max_comments: int = 50,
-    max_resolution: int = 1080,
-) -> ExtractionResult:
+    progress_cb: ProgressCallback = None,
+) -> dict:
     """
-    Download a YouTube video + audio and extract metadata via yt-dlp.
-
-    Parameters
-    ----------
-    url : str
-        Any YouTube URL or bare 11-character video ID.
-    max_comments : int
-        Maximum timestamped comments to return.
-    max_resolution : int
-        Max vertical resolution for the video download (default 1080p).
-
-    Returns
-    -------
-    ExtractionResult
-        All extracted data bundled together.
+    Stage 1 (Fast Audio + Metadata):
+    Downloads only the audio stream (`bestaudio[ext=m4a]`) plus title/heatmap/duration
+    WITHOUT slow comment pagination so Whisper CUDA can start within seconds.
     """
-    import asyncio
     import yt_dlp
 
     settings = get_settings()
     video_id = normalize_video_id(url)
     canonical_url = f"https://www.youtube.com/watch?v={video_id}"
-
     cache_dir = Path(settings.cache_dir) / video_id
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    video_path = str(cache_dir / f"{video_id}.mp4")
-    audio_path = str(cache_dir / f"{video_id}.m4a")
+    existing_audio = ""
+    for ext in (".m4a", ".webm", ".opus", ".mp3"):
+        cand = cache_dir / f"{video_id}{ext}"
+        if cand.is_file() and cand.stat().st_size > 0:
+            existing_audio = str(cand)
+            break
 
-    logger.info("Extracting video: %s  (ID: %s)", canonical_url, video_id)
+    js_runtimes = _detect_js_runtimes()
+    loop = asyncio.get_running_loop()
+    hooks = [
+        make_progress_hook(
+            loop,
+            progress_cb,
+            label="Fetching Audio",
+            base_pct=10.0,
+            span_pct=8.0,
+        )
+    ] if (progress_cb and not existing_audio) else None
 
-    # ── Phase 1: Download video + audio ──────────────────────────────────────
-
-    node_bin = shutil.which("node")
-    deno_bin = shutil.which("deno")
-    js_runtimes: dict = {}
-    if deno_bin:
-        js_runtimes["deno"] = {}
-    if node_bin:
-        js_runtimes["node"] = {}
-
-    video_opts: dict = {
-        "format": (
-            f"bestvideo[height<={max_resolution}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
-            f"bestvideo[height<={max_resolution}][ext=mp4]+bestaudio[ext=m4a]/"
-            f"best[height<={max_resolution}][ext=mp4]/best"
-        ),
-        "merge_output_format": "mp4",
-        "outtmpl": str(cache_dir / f"{video_id}.%(ext)s"),
-        "quiet": True,
-        "no_warnings": True,
-        "overwrites": False,
-        "retries": 3,
-        "fragment_retries": 3,
-        "socket_timeout": 30,
-        "getcomments": True,
-        "extractor_args": {
-            "youtube": {
-                "comment_sort": ["top"],
-                "max_comments": [str(max_comments * 3), "0", "0", "0"],
+    def _opts_factory(use_aria2: bool) -> dict:
+        opts = build_ytdlp_base_opts(
+            settings,
+            js_runtimes=js_runtimes,
+            use_aria2c=use_aria2 and not bool(existing_audio),
+            progress_hooks=hooks,
+        )
+        opts.update(
+            {
+                "format": "bestaudio[ext=m4a]/bestaudio/best",
+                "outtmpl": str(cache_dir / f"{video_id}.%(ext)s"),
+                "getcomments": False,
+                "skip_download": bool(existing_audio),
             }
-        },
-        "postprocessors": [],
+        )
+        return opts
+
+    logger.info("Turbo Stage 1 (Audio + Meta): %s", canonical_url)
+    info = await loop.run_in_executor(
+        None,
+        lambda: _run_ydl_with_fallback(yt_dlp, _opts_factory, canonical_url, download=not bool(existing_audio)),
+    )
+
+    actual_audio = existing_audio
+    if not actual_audio:
+        for ext in (".m4a", ".webm", ".opus", ".mp3", ".mp4"):
+            cand = cache_dir / f"{video_id}{ext}"
+            if cand.is_file() and cand.stat().st_size > 0:
+                actual_audio = str(cand)
+                break
+
+    if not actual_audio:
+        raise RuntimeError(f"Audio stream download produced no output file for {video_id}")
+
+    title = info.get("title", info.get("fulltitle", ""))
+    channel = info.get("uploader", info.get("channel", ""))
+    duration = float(info.get("duration", 0) or 0)
+    thumb = info.get("thumbnail", "")
+    heatmap = _extract_heatmap(info)
+
+    return {
+        "video_id": video_id,
+        "url": canonical_url,
+        "title": title,
+        "channel": channel,
+        "duration_sec": duration,
+        "thumbnail_url": thumb,
+        "heatmap": heatmap,
+        "audio_path": actual_audio,
+        "cache_dir": cache_dir,
+        "info_dict": info,
     }
-    if js_runtimes:
-        video_opts["js_runtimes"] = js_runtimes
-    apply_ytdlp_auth_options(video_opts, settings)
 
-    info: dict = {}
 
-    def _run_download() -> dict:
+def _mux_video_and_audio_sync(
+    ffmpeg_bin: str,
+    video_only_path: str,
+    audio_path: str,
+    out_mp4_path: str,
+) -> bool:
+    """Fast lossless container mux with +faststart for instant browser Trimmer seeking."""
+    from app.core.proc_utils import run_subprocess_safe
+
+    cmd_mux = [
+        ffmpeg_bin, "-y", "-loglevel", "error",
+        "-i", str(Path(video_only_path).resolve()),
+        "-i", str(Path(audio_path).resolve()),
+        "-map", "0:v:0",
+        "-map", "1:a:0",
+        "-c", "copy",
+        "-movflags", "+faststart",
+        str(Path(out_mp4_path).resolve()),
+    ]
+    res = run_subprocess_safe(cmd_mux, timeout=120)
+    if res.returncode == 0 and os.path.isfile(out_mp4_path) and os.path.getsize(out_mp4_path) > 0:
+        return True
+
+    # Fallback: copy stream as-is in case video file already embeds audio
+    cmd_remux = [
+        ffmpeg_bin, "-y", "-loglevel", "error",
+        "-i", str(Path(video_only_path).resolve()),
+        "-c", "copy",
+        "-movflags", "+faststart",
+        str(Path(out_mp4_path).resolve()),
+    ]
+    res2 = run_subprocess_safe(cmd_remux, timeout=120)
+    return res2.returncode == 0 and os.path.isfile(out_mp4_path) and os.path.getsize(out_mp4_path) > 0
+
+
+async def download_video_1080p(
+    video_id: str,
+    cache_dir: Path,
+    *,
+    audio_path: str = "",
+    max_resolution: int = 1080,
+    progress_cb: ProgressCallback = None,
+) -> str:
+    """
+    Stage 2 (Parallel 1080p Video Stream + Lossless Faststart Mux):
+    Runs concurrently with Whisper CUDA so full 1080p H.264 is ready without serial stall.
+    """
+    import yt_dlp
+
+    settings = get_settings()
+    final_mp4 = cache_dir / f"{video_id}.mp4"
+    if final_mp4.is_file() and final_mp4.stat().st_size > 0:
+        if progress_cb:
+            await progress_cb("Downloading 1080p Video", 42.0, "Using cached 1080p MP4")
+        return str(final_mp4)
+
+    canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+    js_runtimes = _detect_js_runtimes()
+    loop = asyncio.get_running_loop()
+    hooks = [
+        make_progress_hook(
+            loop,
+            progress_cb,
+            label="Downloading 1080p Video",
+            base_pct=18.0,
+            span_pct=24.0,
+        )
+    ] if progress_cb else None
+
+    vonly_prefix = f"{video_id}_vonly"
+
+    def _opts_factory(use_aria2: bool) -> dict:
+        opts = build_ytdlp_base_opts(
+            settings,
+            js_runtimes=js_runtimes,
+            use_aria2c=use_aria2,
+            progress_hooks=hooks,
+        )
+        opts.update(
+            {
+                "format": (
+                    f"bestvideo[height<={max_resolution}][ext=mp4][vcodec^=avc1]/"
+                    f"bestvideo[height<={max_resolution}][ext=mp4]/"
+                    f"best[height<={max_resolution}][ext=mp4]/best"
+                ),
+                "outtmpl": str(cache_dir / f"{vonly_prefix}.%(ext)s"),
+                "getcomments": False,
+                "overwrites": True,
+            }
+        )
+        return opts
+
+    logger.info("Turbo Stage 2 (1080p Video Stream): %s", canonical_url)
+    await loop.run_in_executor(
+        None,
+        lambda: _run_ydl_with_fallback(yt_dlp, _opts_factory, canonical_url, download=True),
+    )
+
+    vonly_path = ""
+    for f in cache_dir.iterdir():
+        if f.stem == vonly_prefix and f.is_file() and f.stat().st_size > 0:
+            vonly_path = str(f)
+            break
+
+    if not vonly_path:
+        raise RuntimeError(f"1080p video download produced no output for {video_id}")
+
+    try:
+        if audio_path and os.path.isfile(audio_path):
+            ok = await loop.run_in_executor(
+                None,
+                lambda: _mux_video_and_audio_sync(settings.ffmpeg_path, vonly_path, audio_path, str(final_mp4)),
+            )
+            if ok:
+                return str(final_mp4)
+        shutil.move(vonly_path, str(final_mp4))
+        vonly_path = ""
+        return str(final_mp4)
+    finally:
+        if vonly_path and os.path.isfile(vonly_path):
+            try:
+                os.remove(vonly_path)
+            except OSError:
+                pass
+
+
+def _resolve_best_video_stream(info: dict) -> tuple[str, dict]:
+    """Select direct HTTPS video stream URL and optional headers from yt-dlp info_dict."""
+    from urllib.parse import urlparse
+
+    candidates = []
+    req = info.get("requested_formats")
+    if isinstance(req, list):
+        candidates.extend([f for f in req if (f.get("vcodec") or "none") != "none"])
+    if info.get("url") and (info.get("vcodec") or "none") != "none":
+        candidates.append(info)
+    fmts = info.get("formats")
+    if isinstance(fmts, list) and not candidates:
+        video_only = [
+            f for f in fmts
+            if (f.get("vcodec") or "none") != "none" and f.get("url")
+        ]
+        if video_only:
+            video_only.sort(key=lambda f: (int(f.get("height") or 0), int(f.get("tbr") or 0)), reverse=True)
+            candidates.append(video_only[0])
+
+    for cand in candidates:
+        raw_url = str(cand.get("url") or "").strip()
+        if not raw_url:
+            continue
+        parsed = urlparse(raw_url)
+        if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+            headers = cand.get("http_headers") or info.get("http_headers") or {}
+            return raw_url, headers
+    return "", {}
+
+
+def _slice_remote_stream_ffmpeg_sync(
+    ffmpeg_bin: str,
+    stream_url: str,
+    http_headers: dict,
+    start_sec: float,
+    end_sec: float,
+    output_mp4: str,
+) -> bool:
+    """
+    Fetch ONLY [start_sec, end_sec] from remote HTTPS DASH stream via coarse HTTP Range seek
+    + accurate fine cut, encoding crisp ultrafast libx264 on CPU (zero VRAM contention).
+    """
+    from app.core.proc_utils import run_subprocess_safe
+
+    safe_start = max(0.0, float(start_sec))
+    dur = max(0.5, float(end_sec) - safe_start)
+    coarse = max(0.0, safe_start - 5.0)
+    fine = safe_start - coarse
+
+    cmd = [ffmpeg_bin, "-y", "-loglevel", "error", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"]
+    if isinstance(http_headers, dict) and http_headers:
+        ua = http_headers.get("User-Agent")
+        if ua:
+            cmd.extend(["-user_agent", str(ua)])
+        extra_hdrs = [
+            f"{k}: {v}"
+            for k, v in http_headers.items()
+            if k.lower() != "user-agent" and "\r" not in str(v) and "\n" not in str(v)
+        ]
+        if extra_hdrs:
+            cmd.extend(["-headers", "\r\n".join(extra_hdrs) + "\r\n"])
+    cmd.extend([
+        "-ss", f"{coarse:.3f}",
+        "-i", stream_url,
+        "-ss", f"{fine:.3f}",
+        "-t", f"{dur:.3f}",
+        "-map", "0:v:0",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+        "-pix_fmt", "yuv420p", "-an",
+        str(Path(output_mp4).resolve()),
+    ])
+    res = run_subprocess_safe(cmd, timeout=90)
+    return res.returncode == 0 and os.path.isfile(output_mp4) and os.path.getsize(output_mp4) > 0
+
+
+async def download_clip_section_1080p(
+    video_id: str,
+    start_sec: float,
+    end_sec: float,
+    output_mp4_path: str,
+    *,
+    max_resolution: int = 1080,
+) -> str:
+    """
+    Zero-Full-Download Section Fetcher:
+    Resolves the 1080p DASH stream URL and pulls ONLY `[start_sec, end_sec]` over HTTP Range,
+    falling back to yt-dlp `download_sections` if direct FFmpeg seek is unavailable.
+    """
+    import yt_dlp
+    from yt_dlp.utils import download_range_func
+
+    settings = get_settings()
+    clean_id = normalize_video_id(video_id)
+    canonical_url = f"https://www.youtube.com/watch?v={clean_id}"
+    js_runtimes = _detect_js_runtimes()
+    safe_start = max(0.0, float(start_sec))
+    safe_end = max(safe_start + 1.0, float(end_sec))
+
+    out_path = str(Path(output_mp4_path).resolve())
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    if os.path.isfile(out_path):
+        os.remove(out_path)
+
+    fmt = (
+        f"bestvideo[height<={max_resolution}][ext=mp4][vcodec^=avc1]/"
+        f"bestvideo[height<={max_resolution}][ext=mp4]/"
+        f"best[height<={max_resolution}][ext=mp4]/best"
+    )
+
+    def _get_stream_info() -> dict:
+        opts = build_ytdlp_base_opts(settings, js_runtimes=js_runtimes, use_aria2c=False)
+        opts.update({"format": fmt, "getcomments": False, "skip_download": True})
         try:
-            with yt_dlp.YoutubeDL(video_opts) as ydl:
-                return ydl.extract_info(canonical_url, download=True)
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(canonical_url, download=False) or {}
         except Exception as exc:
             mapped = _map_ytdlp_auth_error(exc)
             if mapped is not None:
@@ -372,123 +830,158 @@ async def extract_video(
             raise
 
     loop = asyncio.get_running_loop()
-    info = await loop.run_in_executor(None, _run_download)
+    info = await loop.run_in_executor(None, _get_stream_info)
+    stream_url, headers = _resolve_best_video_stream(info)
 
-    # ── Locate downloaded files ──────────────────────────────────────────────
+    if stream_url:
+        logger.info("Fetching section-only 1080p slice [%.1fs - %.1fs] via HTTP range seek for %s", safe_start, safe_end, clean_id)
+        ok = await loop.run_in_executor(
+            None,
+            lambda: _slice_remote_stream_ffmpeg_sync(
+                settings.ffmpeg_path,
+                stream_url,
+                headers,
+                safe_start,
+                safe_end,
+                out_path,
+            ),
+        )
+        if ok:
+            return out_path
+        logger.warning("Direct HTTP range seek failed for %s — trying yt-dlp download_sections", clean_id)
 
-    actual_video = video_path
-    if not os.path.isfile(actual_video):
-        for f in cache_dir.iterdir():
-            if f.suffix == ".mp4" and f.stem.startswith(video_id):
-                actual_video = str(f)
-                break
+    # Fallback: yt-dlp download_sections + force keyframes at cuts
+    out_prefix = str(Path(out_path).with_suffix(""))
 
-    # ── Phase 2: Fast local FFmpeg audio extract (avoids 2nd network download) ─
-
-    def _extract_local_audio() -> bool:
-        from app.core.proc_utils import run_subprocess_safe
-
-        cmd_copy = [
-            settings.ffmpeg_path, "-y", "-loglevel", "error",
-            "-i", str(Path(actual_video).resolve()),
-            "-vn", "-c:a", "copy",
-            audio_path,
-        ]
-        res = run_subprocess_safe(cmd_copy, timeout=60)
-        if res.returncode == 0 and os.path.isfile(audio_path) and os.path.getsize(audio_path) > 0:
-            return True
-
-        cmd_aac = [
-            settings.ffmpeg_path, "-y", "-loglevel", "error",
-            "-i", str(Path(actual_video).resolve()),
-            "-vn", "-c:a", "aac", "-b:a", "192k",
-            audio_path,
-        ]
-        res_fb = run_subprocess_safe(cmd_aac, timeout=120)
-        return res_fb.returncode == 0 and os.path.isfile(audio_path) and os.path.getsize(audio_path) > 0
-
-    if not os.path.isfile(audio_path) and os.path.isfile(actual_video):
+    def _run_sections() -> None:
+        opts = build_ytdlp_base_opts(settings, js_runtimes=js_runtimes, use_aria2c=False)
+        opts.update(
+            {
+                "format": fmt,
+                "outtmpl": f"{out_prefix}.%(ext)s",
+                "getcomments": False,
+                "overwrites": True,
+                "download_ranges": download_range_func(None, [(safe_start, safe_end)]),
+                "force_keyframes_at_cuts": True,
+            }
+        )
         try:
-            extracted_ok = await loop.run_in_executor(None, _extract_local_audio)
-            if extracted_ok:
-                logger.info("Extracted audio locally via FFmpeg stream-copy: %s", audio_path)
-        except Exception as exc:
-            logger.warning("Local audio extraction failed (%s) — trying yt-dlp fallback", exc)
-
-    if not os.path.isfile(audio_path):
-        audio_opts: dict = {
-            "format": "bestaudio[ext=m4a]/bestaudio",
-            "outtmpl": str(cache_dir / f"{video_id}.%(ext)s"),
-            "quiet": True,
-            "no_warnings": True,
-            "overwrites": False,
-            "postprocessors": [
-                {
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "m4a",
-                    "preferredquality": "192",
-                }
-            ],
-        }
-        if js_runtimes:
-            audio_opts["js_runtimes"] = js_runtimes
-        apply_ytdlp_auth_options(audio_opts, settings)
-
-        def _run_audio() -> None:
-            with yt_dlp.YoutubeDL(audio_opts) as ydl:
+            with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.download([canonical_url])
-
-        try:
-            await loop.run_in_executor(None, _run_audio)
         except Exception as exc:
-            logger.warning("Separate audio download failed: %s — will extract from video", exc)
+            mapped = _map_ytdlp_auth_error(exc)
+            if mapped is not None:
+                raise mapped from exc
+            raise
 
-    # Find actual audio file
-    actual_audio = audio_path
-    if not os.path.isfile(actual_audio):
-        for ext in (".m4a", ".webm", ".opus", ".mp3"):
-            candidate = cache_dir / f"{video_id}{ext}"
-            if candidate.is_file():
-                actual_audio = str(candidate)
-                break
+    await loop.run_in_executor(None, _run_sections)
+    if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+        return out_path
+    for ext in (".mp4", ".mkv", ".webm"):
+        cand = Path(f"{out_prefix}{ext}")
+        if cand.is_file() and cand.stat().st_size > 0:
+            if str(cand) != out_path:
+                shutil.move(str(cand), out_path)
+            return out_path
+    raise RuntimeError(f"Section-only 1080p download produced no output for {clean_id} [{safe_start:.1f}-{safe_end:.1f}s]")
 
-    # If still no separate audio, we'll use the video file itself
-    if not os.path.isfile(actual_audio):
-        actual_audio = actual_video
-        logger.info("Using video file as audio source: %s", actual_audio)
 
-    # ── Phase 3: Extract heatmap & bounded comments ──────────────────────────
+async def fetch_comments_fast(
+    video_id: str,
+    *,
+    max_comments: int = 50,
+    timeout_sec: float = 12.0,
+) -> list[TimestampedComment]:
+    """
+    Non-blocking top-comments fetcher bounded by timeout_sec so slow YouTube comment pagination
+    never delays Whisper or rendering.
+    """
+    import yt_dlp
 
-    title = info.get("title", info.get("fulltitle", ""))
-    channel = info.get("uploader", info.get("channel", ""))
-    duration = float(info.get("duration", 0) or 0)
-    thumb = info.get("thumbnail", "")
+    settings = get_settings()
+    canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+    js_runtimes = _detect_js_runtimes()
 
-    heatmap = _extract_heatmap(info)
-    comments = _extract_comments(info, max_comments=max_comments)
+    def _run_comments() -> list[TimestampedComment]:
+        opts = build_ytdlp_base_opts(settings, js_runtimes=js_runtimes, use_aria2c=False)
+        opts.update(
+            {
+                "skip_download": True,
+                "getcomments": True,
+                "extractor_args": {
+                    "youtube": {
+                        "comment_sort": ["top"],
+                        "max_comments": [str(max_comments * 3), "0", "0", "0"],
+                    }
+                },
+            }
+        )
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(canonical_url, download=False)
+        return _extract_comments(info or {}, max_comments=max_comments)
+
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(loop.run_in_executor(None, _run_comments), timeout=timeout_sec)
+    except asyncio.TimeoutError:
+        logger.warning("Comment fetch timed out after %.1fs for %s — continuing without comments", timeout_sec, video_id)
+        return []
+    except Exception as exc:
+        logger.warning("Non-fatal comment fetch error for %s: %s", video_id, exc)
+        return []
+
+
+async def extract_video(
+    url: str,
+    *,
+    max_comments: int = 50,
+    max_resolution: int = 1080,
+    progress_cb: ProgressCallback = None,
+) -> ExtractionResult:
+    """
+    Hybrid Turbo extractor:
+      1) Downloads audio + metadata first (fast start, zero comment blocking).
+      2) Downloads 1080p video + top timestamped comments concurrently, then stream-muxes.
+    """
+    meta = await extract_audio_and_meta(url, progress_cb=progress_cb)
+    video_id = meta["video_id"]
+    cache_dir = meta["cache_dir"]
+    duration = meta["duration_sec"]
+
+    video_path, comments = await asyncio.gather(
+        download_video_1080p(
+            video_id,
+            cache_dir,
+            audio_path=meta["audio_path"],
+            max_resolution=max_resolution,
+            progress_cb=progress_cb,
+        ),
+        fetch_comments_fast(video_id, max_comments=max_comments, timeout_sec=12.0),
+    )
+
     if duration > 0:
         comments = [c for c in comments if 0.0 <= c.timestamp_sec <= duration]
 
     result = ExtractionResult(
         video_id=video_id,
-        url=canonical_url,
-        title=title,
-        channel=channel,
+        url=meta["url"],
+        title=meta["title"],
+        channel=meta["channel"],
         duration_sec=duration,
-        thumbnail_url=thumb,
-        video_path=actual_video,
-        audio_path=actual_audio,
-        heatmap=heatmap,
+        thumbnail_url=meta["thumbnail_url"],
+        video_path=video_path,
+        audio_path=meta["audio_path"],
+        heatmap=meta["heatmap"],
         comments=comments,
-        info_dict=info,
+        info_dict=meta["info_dict"],
     )
 
     logger.info(
-        "Extraction complete: '%s' by %s (%.0fs) — %d heatmap pts, %d comments",
-        title,
-        channel,
+        "Turbo Extraction complete: '%s' by %s (%.0fs) — %d heatmap pts, %d comments",
+        meta["title"],
+        meta["channel"],
         duration,
-        len(heatmap),
+        len(meta["heatmap"]),
         len(comments),
     )
     return result

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-windows-installer:
-    name: Build ViceClip-Studio-Setup.exe
+    name: Build ViceClipStudio.exe
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -37,9 +37,9 @@ jobs:
         shell: powershell
         run: |
           $tmp = Join-Path $env:RUNNER_TEMP "vc_smoke_extract"
-          $p1 = Start-Process -FilePath .\dist\ViceClip-Studio-Setup.exe -ArgumentList @('--version') -Wait -PassThru
+          $p1 = Start-Process -FilePath .\dist\ViceClipStudio.exe -ArgumentList @('--version') -Wait -PassThru
           if ($p1.ExitCode -ne 0) { throw "Setup EXE --version failed ($($p1.ExitCode))" }
-          $p2 = Start-Process -FilePath .\dist\ViceClip-Studio-Setup.exe -ArgumentList @('--extract-only', '--dir', $tmp) -Wait -PassThru
+          $p2 = Start-Process -FilePath .\dist\ViceClipStudio.exe -ArgumentList @('--extract-only', '--dir', $tmp) -Wait -PassThru
           if ($p2.ExitCode -ne 0) { throw "Setup EXE --extract-only failed ($($p2.ExitCode))" }
           if (-not (Test-Path (Join-Path $tmp "setup.ps1"))) { throw "setup.ps1 missing after extract" }
           if (-not (Test-Path (Join-Path $tmp "backend\app\main.py"))) { throw "backend/app/main.py missing after extract" }
@@ -50,7 +50,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         shell: powershell
         run: |
-          $files = @("dist\ViceClip-Studio-Setup.exe", "dist\ViceClip-Studio-Portable.zip")
+          $files = @("dist\ViceClipStudio.exe", "dist\ViceClip-Studio-Portable.zip")
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLowerInvariant()
             $name = Split-Path -Path $f -Leaf
@@ -63,7 +63,7 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
-            dist/ViceClip-Studio-Setup.exe
+            dist/ViceClipStudio.exe
             dist/ViceClip-Studio-Portable.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true

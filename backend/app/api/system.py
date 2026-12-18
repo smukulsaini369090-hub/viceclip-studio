@@ -7,21 +7,22 @@ Upload Kit retrieval, and Windows Explorer folder opener.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import get_settings
 from app.core.gemini_brain import test_gemini_connection
-from app.core.vram_manager import get_vram_usage_mb
-from app.db.database import build_clip_media_urls, get_db
+from app.core.proc_utils import atomic_write_text, safe_unlink_retry
+from app.core.vram_manager import get_vram_manager
+from app.db.database import build_clip_media_urls, clip_get_upload_kit, clip_update_upload_kit
 from app.db.models import (
     GeminiTestResult,
     SAFE_MODEL_RE,
@@ -45,14 +46,14 @@ MAX_COOKIES_BYTES = 512_000
 
 class UpdateSettingsRequest(BaseModel):
     """Payload to update application settings."""
-    gemini_api_key: Optional[str] = Field(default=None, max_length=256)
+    gemini_api_key: Optional[str] = Field(default=None, max_length=256, repr=False)
     gemini_fast_model: Optional[str] = Field(default=None, max_length=128)
     gemini_deep_model: Optional[str] = Field(default=None, max_length=128)
     whisper_model_size: Optional[str] = None
     nvenc_preset: Optional[str] = None
     target_fps: Optional[int] = Field(default=None, ge=24, le=120)
     caption_theme: Optional[str] = None
-    youtube_cookies_text: Optional[str] = Field(default=None, max_length=MAX_COOKIES_BYTES)
+    youtube_cookies_text: Optional[str] = Field(default=None, max_length=MAX_COOKIES_BYTES, repr=False)
     ytdlp_cookies_browser: Optional[str] = Field(default=None, max_length=32)
     clear_youtube_cookies: bool = False
 
@@ -108,7 +109,7 @@ async def get_system_status() -> SystemStatus:
     """Returns live hardware capabilities, encoder status, and VRAM capacity."""
     cfg = get_settings()
     caps = cfg.check_capabilities(force_refresh=False)
-    used_mb, total_mb = get_vram_usage_mb()
+    vram = await get_vram_manager().get_vram_status_async()
     mode = cfg.resolved_worker_mode
 
     return SystemStatus(
@@ -116,12 +117,13 @@ async def get_system_status() -> SystemStatus:
         nvenc_available=caps["nvenc"],
         cuda_available=caps["cuda"],
         cuda_device=caps["cuda_device"],
-        vram_total_mb=total_mb,
+        vram_total_mb=vram["total_mb"],
         encoder=caps["encoder"],
         python_version=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         workspace_dir="cloud-sandbox" if mode == "cloud" else cfg.workspace_dir,
         worker_mode=mode,
         auth_required=bool((cfg.worker_access_token or "").strip()),
+        local_picker_available=cfg.local_picker_available,
     )
 
 
@@ -137,7 +139,7 @@ async def get_settings_endpoint() -> SettingsResponse:
         whisper_model_size=cfg.whisper_model_size,
         nvenc_preset=cfg.nvenc_preset,
         target_fps=cfg.target_fps,
-        caption_theme="vice_city_neon",
+        caption_theme=cfg.default_caption_theme,
         output_dir="output" if mode == "cloud" else cfg.output_dir,
         youtube_cookies_set=bool(cfg.resolved_youtube_cookies_file),
         youtube_cookies_browser=cfg.ytdlp_cookies_browser or "",
@@ -162,8 +164,24 @@ def _validate_netscape_cookies_text(raw_text: str) -> str:
 
 @router.post("/settings")
 async def update_settings_endpoint(req: UpdateSettingsRequest) -> dict:
-    """Updates runtime configuration settings cleanly."""
+    """Validates ALL fields first, then applies runtime settings atomically."""
     cfg = get_settings()
+
+    # Validate before mutating live settings or touching disk
+    next_browser: Optional[str] = None
+    if req.ytdlp_cookies_browser is not None:
+        browser = req.ytdlp_cookies_browser.strip().lower()
+        if browser not in ALLOWED_COOKIE_BROWSERS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unsupported browser '{browser}'. Choose one of: {sorted(b for b in ALLOWED_COOKIE_BROWSERS if b)}",
+            )
+        next_browser = browser
+
+    clean_cookies: Optional[str] = None
+    if req.youtube_cookies_text is not None and req.youtube_cookies_text.strip():
+        clean_cookies = _validate_netscape_cookies_text(req.youtube_cookies_text)
+
     if req.gemini_api_key is not None:
         cfg.gemini_api_key = req.gemini_api_key.strip()
     if req.gemini_fast_model:
@@ -176,36 +194,28 @@ async def update_settings_endpoint(req: UpdateSettingsRequest) -> dict:
         cfg.nvenc_preset = req.nvenc_preset.strip()
     if req.target_fps:
         cfg.target_fps = req.target_fps
+    if req.caption_theme:
+        cfg.default_caption_theme = req.caption_theme.strip()
 
+    prefs_dirty = bool(req.caption_theme)
     if req.clear_youtube_cookies:
         cfg.ytdlp_cookies_file = ""
         cfg.ytdlp_cookies_browser = ""
         managed = cfg.managed_cookies_path
-        if managed.is_file():
-            managed.unlink()
-        cfg.save_persisted_ytdlp_auth()
+        await asyncio.to_thread(safe_unlink_retry, managed)
+        prefs_dirty = True
 
-    if req.ytdlp_cookies_browser is not None:
-        browser = req.ytdlp_cookies_browser.strip().lower()
-        if browser not in ALLOWED_COOKIE_BROWSERS:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Unsupported browser '{browser}'. Choose one of: {sorted(b for b in ALLOWED_COOKIE_BROWSERS if b)}",
-            )
-        cfg.ytdlp_cookies_browser = browser
-        cfg.save_persisted_ytdlp_auth()
+    if next_browser is not None:
+        cfg.ytdlp_cookies_browser = next_browser
+        prefs_dirty = True
 
-    if req.youtube_cookies_text is not None and req.youtube_cookies_text.strip():
-        clean_cookies = _validate_netscape_cookies_text(req.youtube_cookies_text)
+    if clean_cookies is not None:
         managed = cfg.managed_cookies_path
-        managed.parent.mkdir(parents=True, exist_ok=True)
-        managed.write_text(clean_cookies, encoding="utf-8")
-        if os.name != "nt":
-            try:
-                os.chmod(managed, 0o600)
-            except OSError:
-                pass
+        await asyncio.to_thread(atomic_write_text, managed, clean_cookies, encoding="utf-8", posix_mode=0o600)
         cfg.ytdlp_cookies_file = str(managed)
+
+    if prefs_dirty:
+        await asyncio.to_thread(cfg.save_persisted_ytdlp_auth)
 
     return {"success": True, "message": "Settings updated successfully"}
 
@@ -216,10 +226,21 @@ async def test_gemini_endpoint() -> GeminiTestResult:
     return await test_gemini_connection()
 
 
+def _is_loopback_request(request: Request) -> bool:
+    for hdr in ("x-forwarded-for", "forwarded", "x-real-ip"):
+        raw = (request.headers.get(hdr) or "").strip()
+        if raw:
+            return False
+    client = request.client
+    if client is None or not client.host:
+        return False
+    return client.host.strip().lower() in ("127.0.0.1", "::1", "localhost", "testclient")
+
+
 @router.post("/open-output-folder")
-async def open_output_folder_endpoint(req: OpenFolderRequest) -> dict:
+async def open_output_folder_endpoint(req: OpenFolderRequest, request: Request) -> dict:
     """
-    Opens Windows Explorer / OS file browser locally, or returns hosted download hint in cloud mode.
+    Opens Windows Explorer / OS file browser strictly for loopback local desktop requests.
     Enforces strict ID and path confinement under ``cfg.output_dir``.
     """
     cfg = get_settings()
@@ -251,42 +272,55 @@ async def open_output_folder_endpoint(req: OpenFolderRequest) -> dict:
         return {
             "success": True,
             "hosted": True,
+            "opened": False,
             "path": "output",
             "message": "Cloud worker active — use Download MP4 to save clips to your device.",
         }
 
+    if not _is_loopback_request(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Opening local folders is restricted strictly to local loopback requests.",
+        )
+
     if clean_clip_id and clean_video_id:
         variant_a = (target_path / f"{clean_clip_id}_variant_A.mp4").resolve()
-        if variant_a.is_relative_to(output_root) and variant_a.is_file():
-            if sys.platform == "win32":
-                subprocess.Popen(["explorer.exe", f"/select,{str(variant_a)}"])
-                return {"success": True, "hosted": False, "path": str(variant_a)}
+        if variant_a.is_relative_to(output_root) and variant_a.is_file() and sys.platform == "win32":
+            try:
+                subprocess.Popen(
+                    ["explorer.exe", f"/select,{str(variant_a)}"],
+                    stdin=subprocess.DEVNULL,
+                )
+                return {"success": True, "hosted": False, "opened": True, "path": str(variant_a)}
+            except OSError as exc:
+                logger.warning("Failed to open Explorer for %s: %s", variant_a.name, exc)
+                raise HTTPException(status_code=500, detail="Could not launch File Explorer.")
 
-    if sys.platform == "win32":
-        subprocess.Popen(["explorer.exe", str(target_path)])
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(target_path)])
-    else:
-        logger.info("Linux local worker output path: %s", target_path)
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer.exe", str(target_path)], stdin=subprocess.DEVNULL)
+            return {"success": True, "hosted": False, "opened": True, "path": str(target_path)}
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(target_path)], stdin=subprocess.DEVNULL)
+            return {"success": True, "hosted": False, "opened": True, "path": str(target_path)}
+    except OSError as exc:
+        logger.warning("Failed to open OS file browser: %s", exc)
+        raise HTTPException(status_code=500, detail="Could not open system file browser.")
 
-    return {"success": True, "hosted": False, "path": str(target_path)}
+    return {"success": True, "hosted": False, "opened": False, "path": str(target_path)}
 
 
-@router.get("/upload-kit/{clip_id}")
-async def get_upload_kit_endpoint(clip_id: str) -> dict:
-    """Retrieves 1-Click Upload Kit metadata for a specific clip."""
+async def _get_upload_kit_impl(clip_id: str, video_id: Optional[str]) -> dict:
     try:
         clean_clip_id = validate_safe_id(clip_id, "clip_id")
+        clean_video_id = validate_safe_id(video_id, "video_id") if video_id else None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    db = await get_db()
-    cursor = await db.execute("SELECT * FROM clip_candidates WHERE clip_id = ?", (clean_clip_id,))
-    row = await cursor.fetchone()
-    if not row:
+    clip = await clip_get_upload_kit(clean_clip_id, clean_video_id)
+    if not clip:
         raise HTTPException(status_code=404, detail=f"Clip {clean_clip_id} not found")
 
-    clip = dict(row)
     upload_kit_raw = clip.get("upload_kit_json", "{}")
     if isinstance(upload_kit_raw, str):
         try:
@@ -302,31 +336,65 @@ async def get_upload_kit_endpoint(clip_id: str) -> dict:
     out_a = str(clip.get("output_path_a", "") or "")
     out_b = str(clip.get("output_path_b", "") or "")
     cover = str(clip.get("cover_path", "") or "")
+    is_cloud = get_settings().resolved_worker_mode == "cloud"
 
     return {
         "success": True,
+        "video_id": vid,
         "clip_id": clean_clip_id,
         "title_hook": clip.get("title_hook", ""),
         "upload_kit": kit_data,
-        "cover_path": cover,
-        "output_path_a": out_a,
-        "output_path_b": out_b,
+        "cover_path": "" if is_cloud else cover,
+        "output_path_a": "" if is_cloud else out_a,
+        "output_path_b": "" if is_cloud else out_b,
         **build_clip_media_urls(vid, out_a, out_b, cover),
     }
 
 
+@router.get("/upload-kit/{clip_id}")
+async def get_upload_kit_endpoint(
+    clip_id: str,
+    video_id: Optional[str] = Query(default=None),
+) -> dict:
+    """Retrieves 1-Click Upload Kit metadata (pass `video_id` for unambiguous scoping)."""
+    return await _get_upload_kit_impl(clip_id, video_id)
+
+
+@router.get("/upload-kit/{video_id}/{clip_id}")
+async def get_upload_kit_scoped_endpoint(video_id: str, clip_id: str) -> dict:
+    """Retrieves 1-Click Upload Kit metadata strictly scoped by `(video_id, clip_id)`."""
+    return await _get_upload_kit_impl(clip_id, video_id)
+
+
 @router.patch("/upload-kit/{clip_id}")
-async def update_upload_kit_endpoint(clip_id: str, kit: UploadKit) -> dict:
-    """Updates custom titles, hashtags, or pinned comment for a clip."""
+async def update_upload_kit_endpoint(
+    clip_id: str,
+    kit: UploadKit,
+    video_id: Optional[str] = Query(default=None),
+) -> dict:
+    """Updates custom titles, hashtags, or pinned comment for a clip (returns 404 if missing)."""
     try:
+        clean_clip_id = validate_safe_id(clip_id, "clip_id")
+        clean_video_id = validate_safe_id(video_id, "video_id") if video_id else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    updated = await clip_update_upload_kit(clean_clip_id, json.dumps(kit.model_dump()), clean_video_id)
+    if updated == 0:
+        raise HTTPException(status_code=404, detail=f"Clip {clean_clip_id} not found")
+    return {"success": True, "message": f"Upload Kit for {clean_clip_id} updated"}
+
+
+@router.patch("/upload-kit/{video_id}/{clip_id}")
+async def update_upload_kit_scoped_endpoint(video_id: str, clip_id: str, kit: UploadKit) -> dict:
+    """Updates Upload Kit strictly scoped by `(video_id, clip_id)`."""
+    try:
+        clean_video_id = validate_safe_id(video_id, "video_id")
         clean_clip_id = validate_safe_id(clip_id, "clip_id")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    db = await get_db()
-    await db.execute(
-        "UPDATE clip_candidates SET upload_kit_json = ? WHERE clip_id = ?",
-        (json.dumps(kit.model_dump()), clean_clip_id),
-    )
-    await db.commit()
+    updated = await clip_update_upload_kit(clean_clip_id, json.dumps(kit.model_dump()), clean_video_id)
+    if updated == 0:
+        raise HTTPException(status_code=404, detail=f"Clip {clean_clip_id} not found")
     return {"success": True, "message": f"Upload Kit for {clean_clip_id} updated"}

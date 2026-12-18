@@ -71,6 +71,8 @@ async def enqueue_batch_endpoint(req: BatchQueueRequest) -> dict:
 
 @router.delete("/{job_id}")
 async def delete_job_endpoint(job_id: int = ApiPath(..., ge=1)) -> dict:
-    """Removes a job from the batch queue."""
-    await job_delete(job_id)
+    """Removes a job from the batch queue (signals cooperative cancel if active)."""
+    deleted = await job_delete(job_id)
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail=f"Job #{job_id} not found")
     return {"success": True, "message": f"Job #{job_id} removed from queue"}

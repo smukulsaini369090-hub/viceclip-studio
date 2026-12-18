@@ -227,3 +227,216 @@ async def slice_candidates(
 
     logger.info("Successfully sliced %d candidate clips into %s", len(sliced_clips), output_dir)
     return sliced_clips
+
+
+def slice_local_clip_sync(
+    *,
+    source_video: str,
+    clip_id: str,
+    start_sec: float,
+    end_sec: float,
+    output_dir: str,
+    media_metadata: dict | None = None,
+    audio_track_mode: str = "auto_mix",
+    pre_roll_sec: float = 1.5,
+    post_roll_sec: float = 1.0,
+    snap_to_scenes: bool = False,
+    use_nvenc: bool = True,
+) -> SlicedClip:
+    """
+    Slice a local video directly from the user's PC with zero full-file copying:
+      • Verifies original source file exists and is readable (clear error if moved/deleted).
+      • Normalizes VFR -> CFR (60fps if source >= 50fps, else 30fps) for zero A/V desync.
+      • Scales >1080p (1440p / 4K) cleanly down to 1080p preserving aspect ratio (16:9 / 21:9 / 9:16).
+      • Applies multi-track `audio_track_mode` (`auto_mix` amix or selected stream index) or
+        synthesizes clean 48kHz stereo silence if source has 0 audio tracks.
+      • Encodes via h264_nvenc when requested & available, automatically falling back to libx264 veryfast.
+    """
+    from app.db.models import LocalAudioTrack
+    from app.services.local_extractor import build_audio_map_args, probe_local_video
+
+    settings = get_settings()
+    ffmpeg_bin = settings.ffmpeg_path
+    clip_id = validate_safe_id(clip_id, "clip_id")
+
+    src_path = Path((source_video or "").strip()).resolve()
+    if not src_path.is_file() or not os.access(str(src_path), os.R_OK):
+        raise FileNotFoundError(
+            "Source video file not found at original path. Please restore or re-import."
+        )
+
+    out_dir = Path(output_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sliced_video_path = (out_dir / f"{clip_id}_slice.mp4").resolve()
+    sliced_audio_path = (out_dir / f"{clip_id}_slice.m4a").resolve()
+    if not sliced_video_path.is_relative_to(out_dir) or not sliced_audio_path.is_relative_to(out_dir):
+        raise ValueError("Resolved slice output path escapes target directory")
+
+    # Inspect metadata if not supplied
+    if isinstance(media_metadata, dict) and media_metadata.get("duration_sec"):
+        duration_sec = float(media_metadata.get("duration_sec", 0.0))
+        src_w = int(media_metadata.get("width") or 1920)
+        src_h = int(media_metadata.get("height") or 1080)
+        src_fps = float(media_metadata.get("fps") or 30.0)
+        is_hdr = bool(media_metadata.get("is_hdr", False))
+        sar_raw = str(media_metadata.get("sample_aspect_ratio") or "1:1")
+        raw_tracks = media_metadata.get("audio_tracks") or []
+        audio_tracks = [
+            LocalAudioTrack(**t) if isinstance(t, dict) else t for t in raw_tracks
+        ]
+    else:
+        probed = probe_local_video(str(src_path))
+        duration_sec = probed.duration_sec
+        src_w, src_h, src_fps = probed.width, probed.height, probed.fps
+        is_hdr = probed.is_hdr
+        sar_raw = probed.sample_aspect_ratio
+        audio_tracks = probed.audio_tracks
+
+    safe_start = max(0.0, float(start_sec))
+    safe_end = min(duration_sec, float(end_sec)) if duration_sec > 0 else float(end_sec)
+    if safe_end <= safe_start:
+        safe_end = min(duration_sec, safe_start + 1.0) if duration_sec > safe_start else safe_start + 1.0
+
+    orig_duration = max(0.5, safe_end - safe_start)
+    if snap_to_scenes and duration_sec >= 8.0:
+        from app.core.scene_cuts import detect_scene_boundaries_sync, snap_boundaries_to_scene_cuts
+
+        cuts = detect_scene_boundaries_sync(
+            str(src_path),
+            start_sec=max(0.0, safe_start - 2.5),
+            end_sec=min(duration_sec, safe_end + 2.5),
+        )
+        if cuts:
+            new_start, new_end, snapped = snap_boundaries_to_scene_cuts(
+                safe_start,
+                safe_end,
+                cuts,
+                min_duration_sec=max(1.0, orig_duration * 0.6),
+                max_duration_sec=max(65.0, orig_duration + 4.0),
+            )
+            if snapped:
+                safe_start, safe_end = max(0.0, new_start), min(duration_sec, new_end)
+
+    target_duration = max(0.5, safe_end - safe_start)
+    slice_start = max(0.0, safe_start - pre_roll_sec)
+    slice_end = min(duration_sec, safe_end + post_roll_sec) if duration_sec > 0 else (safe_end + post_roll_sec)
+    actual_pre_roll = safe_start - slice_start
+    slice_duration = max(0.5, slice_end - slice_start)
+    relative_start = actual_pre_roll
+    relative_end = relative_start + target_duration
+
+    # VFR -> CFR conversion target (zero A/V desync in Pass 4)
+    cfr_fps = 60 if src_fps >= 50.0 else 30
+
+    # Build video normalization filters: CFR lock + non-square SAR fix + >1080p scale + 10-bit HDR->8-bit SDR BT.709
+    vf_parts = [f"fps={cfr_fps}"]
+    if sar_raw not in ("", "1:1", "0:1", "N/A"):
+        vf_parts.append("scale=trunc(iw*sar/2)*2:ih,setsar=1")
+    else:
+        vf_parts.append("setsar=1")
+    if src_w >= src_h and src_h > 1080:
+        vf_parts.append("scale=-2:1080")
+    elif src_h > src_w and src_w > 1080:
+        vf_parts.append("scale=1080:-2")
+
+    hdr_sdr_chain = (
+        "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+        "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+    )
+    sdr_tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
+    vf_candidates = (
+        [",".join(vf_parts + [hdr_sdr_chain]), ",".join(vf_parts + ["format=yuv420p"])]
+        if is_hdr
+        else [",".join(vf_parts + ["format=yuv420p"])]
+    )
+
+    tmp_video_path = sliced_video_path.with_name(f".{sliced_video_path.name}.tmp.mp4")
+    tmp_audio_path = sliced_audio_path.with_name(f".{sliced_audio_path.name}.tmp.m4a")
+
+    encoders_to_try = ["h264_nvenc", "libx264"] if (use_nvenc and settings.nvenc_ok) else ["libx264"]
+    sliced_video_ok = False
+    last_err = ""
+    try:
+        for enc in encoders_to_try:
+            enc_args = (
+                ["-c:v", "h264_nvenc", "-preset", "p3", "-rc", "vbr", "-cq", "19", "-pix_fmt", "yuv420p"]
+                if enc == "h264_nvenc"
+                else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
+            )
+            for vf_str in vf_candidates:
+                cmd_video = [
+                    ffmpeg_bin, "-y", "-loglevel", "error",
+                    "-ss", f"{slice_start:.3f}",
+                    "-i", str(src_path),
+                    "-t", f"{slice_duration:.3f}",
+                    "-map", "0:v:0",
+                    "-vf", vf_str,
+                    *enc_args,
+                    *sdr_tags,
+                    "-an",
+                    "-movflags", "+faststart",
+                    str(tmp_video_path),
+                ]
+                res_v = _run_cmd(cmd_video, timeout=240)
+                if res_v.returncode == 0 and tmp_video_path.is_file() and tmp_video_path.stat().st_size > 0:
+                    os.replace(str(tmp_video_path), str(sliced_video_path))
+                    sliced_video_ok = True
+                    logger.info(
+                        "Local slice '%s' ready via %s (CFR=%dfps, hdr=%s, [%.2fs..%.2fs])",
+                        clip_id, enc, cfr_fps, is_hdr, slice_start, slice_end,
+                    )
+                    break
+                last_err = res_v.stderr or f"exit {res_v.returncode}"
+                logger.warning("Local slice video encode failed via %s (%s) — trying fallback", enc, last_err[:200])
+            if sliced_video_ok:
+                break
+
+        if not sliced_video_ok:
+            raise RuntimeError(f"FFmpeg local video slice failed for {clip_id}: {last_err}")
+
+        # Slice & normalize audio track(s) to 48kHz stereo AAC atomically (or synthesize silence if 0 tracks)
+        if not audio_tracks:
+            cmd_audio = [
+                ffmpeg_bin, "-y", "-loglevel", "error",
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-t", f"{slice_duration:.3f}",
+                "-c:a", "aac", "-b:a", "192k",
+                str(tmp_audio_path),
+            ]
+        else:
+            map_args = build_audio_map_args(audio_tracks, audio_track_mode)
+            cmd_audio = [
+                ffmpeg_bin, "-y", "-loglevel", "error",
+                "-ss", f"{slice_start:.3f}",
+                "-i", str(src_path),
+                "-t", f"{slice_duration:.3f}",
+                "-vn",
+                *map_args,
+                "-ac", "2", "-ar", "48000",
+                "-c:a", "aac", "-b:a", "192k",
+                str(tmp_audio_path),
+            ]
+        res_a = _run_cmd(cmd_audio, timeout=180)
+        if res_a.returncode != 0 or not tmp_audio_path.is_file() or tmp_audio_path.stat().st_size == 0:
+            raise RuntimeError(f"FFmpeg local audio slice failed for {clip_id}: {res_a.stderr}")
+        os.replace(str(tmp_audio_path), str(sliced_audio_path))
+    finally:
+        for leftover in (tmp_video_path, tmp_audio_path):
+            if leftover.exists():
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    return SlicedClip(
+        clip_id=clip_id,
+        video_path=str(sliced_video_path),
+        audio_path=str(sliced_audio_path),
+        source_start_sec=safe_start,
+        source_end_sec=safe_end,
+        slice_start_sec=slice_start,
+        relative_start_sec=relative_start,
+        relative_end_sec=relative_end,
+        target_duration_sec=target_duration,
+        total_slice_duration_sec=slice_duration,
+    )

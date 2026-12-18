@@ -18,6 +18,7 @@ import type { AudioSpike, ClipCandidate, HeatmapPoint, VisualSpike } from "@/typ
 
 interface HeatmapTimelineProps {
   videoSrc: string;
+  posterUrl?: string;
   durationSec: number;
   heatmap: HeatmapPoint[];
   audioSpikes: AudioSpike[];
@@ -28,6 +29,7 @@ interface HeatmapTimelineProps {
 
 export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
   videoSrc,
+  posterUrl,
   durationSec,
   heatmap,
   audioSpikes,
@@ -98,8 +100,16 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
   // Keyboard Shortcuts (Space, J, K, L, I, O, Left/Right arrow)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't trigger if typing in an input
-      if (["INPUT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName || "";
+      if (
+        ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"].includes(tag) ||
+        target?.isContentEditable ||
+        document.querySelector('[role="dialog"]') !== null
+      ) {
+        return;
+      }
 
       const vid = videoRef.current;
       if (!vid) return;
@@ -107,11 +117,11 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
       switch (e.code) {
         case "Space":
           e.preventDefault();
-          if (vid.paused) vid.play();
+          if (vid.paused) void vid.play().catch(() => setIsPlaying(false));
           else vid.pause();
           break;
         case "KeyK":
-          if (vid.paused) vid.play();
+          if (vid.paused) void vid.play().catch(() => setIsPlaying(false));
           else vid.pause();
           break;
         case "KeyJ":
@@ -121,11 +131,9 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
           vid.currentTime = Math.min(durationSec, vid.currentTime + 2);
           break;
         case "KeyI":
-          // Set IN point
           nudgeTrim("start", vid.currentTime - trimStart);
           break;
         case "KeyO":
-          // Set OUT point
           nudgeTrim("end", vid.currentTime - trimEnd);
           break;
         case "ArrowLeft":
@@ -144,12 +152,13 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
   }, [durationSec, trimStart, trimEnd, nudgeTrim]);
 
   const togglePlay = () => {
-    if (!videoRef.current) return;
-    if (videoRef.current.paused) {
-      videoRef.current.play();
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
       setIsPlaying(true);
+      void vid.play().catch(() => setIsPlaying(false));
     } else {
-      videoRef.current.pause();
+      vid.pause();
       setIsPlaying(false);
     }
   };
@@ -241,6 +250,7 @@ export const HeatmapTimeline: React.FC<HeatmapTimelineProps> = ({
           <video
             ref={videoRef}
             src={videoSrc}
+            poster={posterUrl || undefined}
             onTimeUpdate={handleTimeUpdate}
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}

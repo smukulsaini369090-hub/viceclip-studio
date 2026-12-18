@@ -8,9 +8,7 @@ import {
   Eye,
   Film,
   Laptop,
-  Layers,
   Loader2,
-  Sparkles,
   X,
 } from "lucide-react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -29,12 +27,15 @@ import { StudioWorkspace } from "@/components/StudioWorkspace";
 import { TelemetryBar } from "@/components/TelemetryBar";
 import { UploadKitDrawer } from "@/components/UploadKitDrawer";
 import {
+  analyzeLocalVideo,
   analyzeVideo,
   getCachedVideo,
+  getCapabilities,
   getClipMediaUrls,
   getSystemStatus,
   probeWorkerConnection,
   renderClip,
+  resolveAuthMediaUrl,
   resolveMediaUrl,
 } from "@/lib/api";
 import { useTelemetry } from "@/lib/sse";
@@ -49,8 +50,9 @@ import {
 import {
   type AudioSpike,
   type ClipCandidate,
-  CropOverride,
+  type ContentPreset,
   type HeatmapPoint,
+  type LocalSelection,
   type RenderSettings,
   type SystemStatus,
   type VisualSpike,
@@ -74,7 +76,13 @@ export default function StudioPage() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Studio State
+  const [sourceTab, setSourceTab] = useState<"youtube" | "local">("youtube");
   const [url, setUrl] = useState("");
+  const [localPickerAvailable, setLocalPickerAvailable] = useState(false);
+  const [localSelection, setLocalSelection] = useState<LocalSelection | null>(null);
+  const [audioTrackMode, setAudioTrackMode] = useState("auto_mix");
+  const [contentPreset, setContentPreset] = useState<ContentPreset>("auto");
+  const [userContextHint, setUserContextHint] = useState("");
   const [settings, setSettings] = useState<RenderSettings>({
     autopilot_pro_edit: true,
     enable_demucs: false,
@@ -103,6 +111,7 @@ export default function StudioPage() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [videoTitle, setVideoTitle] = useState("");
+  const [thumbnailUrl, setThumbnailUrl] = useState("");
   const [durationSec, setDurationSec] = useState(0);
   const [videoSrc, setVideoSrc] = useState("");
   const [heatmap, setHeatmap] = useState<HeatmapPoint[]>([]);
@@ -124,6 +133,10 @@ export default function StudioPage() {
   const [uploadKitClip, setUploadKitClip] = useState<ClipCandidate | null>(null);
   const [previewClip, setPreviewClip] = useState<ClipCandidate | null>(null);
   const [lastRenderedClip, setLastRenderedClip] = useState<ClipCandidate | null>(null);
+  const analysisReqIdRef = useRef(0);
+  const cacheReqIdRef = useRef(0);
+  const isAnalyzingRef = useRef(false);
+  const isRenderingRef = useRef(false);
 
   const closeAllOverlays = useCallback(() => {
     setIsSettingsOpen(false);
@@ -174,10 +187,29 @@ export default function StudioPage() {
     const fetchStatus = () => {
       getSystemStatus()
         .then((res) => {
-          if (active) setSystemStatus(res);
+          if (active) {
+            setSystemStatus(res);
+            if (typeof res.local_picker_available === "boolean") {
+              setLocalPickerAvailable(res.local_picker_available);
+            }
+          }
         })
         .catch(() => {
-          if (active) setSystemStatus(null);
+          if (active) {
+            setSystemStatus(null);
+            setLocalPickerAvailable(false);
+          }
+        });
+      getCapabilities()
+        .then((caps) => {
+          if (active) {
+            setLocalPickerAvailable(Boolean(caps.local_picker_available));
+          }
+        })
+        .catch(() => {
+          if (active) {
+            setLocalPickerAvailable(false);
+          }
         });
     };
     fetchStatus();
@@ -225,14 +257,21 @@ export default function StudioPage() {
 
   // Analyze Video Pipeline Action
   const handleAnalyze = async () => {
-    if (!url.trim()) return;
+    if (!url.trim() || isAnalyzingRef.current) return;
+    isAnalyzingRef.current = true;
+    const reqId = ++analysisReqIdRef.current;
+    cacheReqIdRef.current += 1;
     setIsAnalyzing(true);
     setManualPrompt(null);
     setErrorMessage(null);
     setSuccessMessage(null);
     setLastRenderedClip(null);
+    setHeatmap([]);
+    setAudioSpikes([]);
+    setVisualSpikes([]);
     try {
       const res = await analyzeVideo(url, settings);
+      if (reqId !== analysisReqIdRef.current) return;
       setActiveVideoId(res.video_id);
       setVideoTitle(res.title);
       setDurationSec(res.duration_sec);
@@ -248,40 +287,127 @@ export default function StudioPage() {
       }
       setManualPrompt(res.manual_prompt || null);
 
-      // Set HTML5 video stream URL from static server mount
-      setVideoSrc(resolveMediaUrl(`/cache/${res.video_id}/${res.video_id}.mp4`));
+      const mediaFile = res.download_path
+        ? `${res.video_id}.mp4`
+        : (res.audio_path ? res.audio_path.split(/[\\/]/).pop() : `${res.video_id}.m4a`);
+      setThumbnailUrl(resolveAuthMediaUrl(res.thumbnail_url || ""));
+      setVideoSrc(resolveAuthMediaUrl(`/cache/${res.video_id}/${mediaFile}`));
 
-      // Load signal details if available
-      const cached = await getCachedVideo(res.video_id);
-      if (cached.video) {
-        try {
-          const rawHeatmap = JSON.parse(cached.video.heatmap_json || "[]");
-          const rawAudio = JSON.parse(cached.video.audio_spikes_json || "[]");
-          const rawVisual = JSON.parse(cached.video.visual_spikes_json || "[]");
-          setHeatmap(rawHeatmap);
-          setAudioSpikes(rawAudio);
-          setVisualSpikes(rawVisual);
-        } catch {
-          // ignore parsing errors
+      // Isolate optional signal fetch so clips never fail if cache hydrate hiccups
+      try {
+        const cached = await getCachedVideo(res.video_id);
+        if (reqId === analysisReqIdRef.current && cached.video) {
+          setHeatmap(JSON.parse(cached.video.heatmap_json || "[]"));
+          setAudioSpikes(JSON.parse(cached.video.audio_spikes_json || "[]"));
+          setVisualSpikes(JSON.parse(cached.video.visual_spikes_json || "[]"));
+        }
+      } catch {
+        // non-fatal signal hydration failure
+      }
+    } catch (err: unknown) {
+      if (reqId !== analysisReqIdRef.current) return;
+      const msg = err instanceof Error ? err.message : "Analysis request failed";
+      console.error("Analysis failed", err);
+      setErrorMessage(msg);
+    } finally {
+      if (reqId === analysisReqIdRef.current) {
+        isAnalyzingRef.current = false;
+        setIsAnalyzing(false);
+      }
+    }
+  };
+
+  // Analyze Local PC Video Action
+  const handleAnalyzeLocal = async () => {
+    if (!localSelection || isAnalyzingRef.current) return;
+    isAnalyzingRef.current = true;
+    const reqId = ++analysisReqIdRef.current;
+    cacheReqIdRef.current += 1;
+    setIsAnalyzing(true);
+    setManualPrompt(null);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setLastRenderedClip(null);
+    setHeatmap([]);
+    setAudioSpikes([]);
+    setVisualSpikes([]);
+    try {
+      const res = await analyzeLocalVideo({
+        selection_token: localSelection.selection_token,
+        audio_track_mode: audioTrackMode,
+        content_preset: contentPreset,
+        user_context_hint: userContextHint.trim() || undefined,
+        settings,
+      });
+      if (reqId !== analysisReqIdRef.current) return;
+      setActiveVideoId(res.video_id);
+      setVideoTitle(res.title);
+      setDurationSec(res.duration_sec);
+      setClips(res.clips || []);
+      if (res.clips && res.clips.length > 0) {
+        setActiveClip(res.clips[0]);
+        setSuccessMessage(`Local analysis complete: ${res.clips.length} viral candidate clips ready.`);
+      } else {
+        setActiveClip(null);
+        if (res.manual_prompt) {
+          setSuccessMessage("Manual Gemini prompt compiled. Open 'Manual Gemini Web Mode' to copy.");
         }
       }
-    } catch (err: any) {
-      console.error("Analysis failed", err);
-      setErrorMessage(err.message || "Analysis request failed");
+      setManualPrompt(res.manual_prompt || null);
+      setThumbnailUrl(resolveAuthMediaUrl(res.thumbnail_url || ""));
+      setVideoSrc(resolveAuthMediaUrl(res.stream_url));
+
+      try {
+        const cached = await getCachedVideo(res.video_id);
+        if (reqId === analysisReqIdRef.current && cached.video) {
+          setHeatmap(JSON.parse(cached.video.heatmap_json || "[]"));
+          setAudioSpikes(JSON.parse(cached.video.audio_spikes_json || "[]"));
+          setVisualSpikes(JSON.parse(cached.video.visual_spikes_json || "[]"));
+        }
+      } catch {
+        // non-fatal signal hydration failure
+      }
+    } catch (err: unknown) {
+      if (reqId !== analysisReqIdRef.current) return;
+      const msg = err instanceof Error ? err.message : "Local video analysis failed";
+      console.error("Local analysis failed", err);
+      setErrorMessage(msg);
     } finally {
-      setIsAnalyzing(false);
+      if (reqId === analysisReqIdRef.current) {
+        isAnalyzingRef.current = false;
+        setIsAnalyzing(false);
+      }
     }
   };
 
   // Instant Smart Cache Reload
   const handleSelectCachedVideo = async (videoId: string) => {
+    const reqId = ++cacheReqIdRef.current;
+    analysisReqIdRef.current += 1;
+    isAnalyzingRef.current = false;
+    setIsAnalyzing(false);
     setErrorMessage(null);
+    setHeatmap([]);
+    setAudioSpikes([]);
+    setVisualSpikes([]);
     try {
       const res = await getCachedVideo(videoId);
+      if (reqId !== cacheReqIdRef.current) return;
       setActiveVideoId(videoId);
       setVideoTitle(res.video.title || videoId);
       setDurationSec(res.video.duration_sec || 0);
-      setVideoSrc(resolveMediaUrl(`/cache/${videoId}/${videoId}.mp4`));
+      if (res.video.source_type === "local_file") {
+        setThumbnailUrl(resolveAuthMediaUrl(res.video.thumbnail_url || ""));
+        setVideoSrc(resolveAuthMediaUrl(`/api/ingest/local/stream/${videoId}`));
+        setSourceTab("local");
+      } else {
+        setThumbnailUrl(resolveAuthMediaUrl(res.video.thumbnail_url || ""));
+        const cachedFile = res.video.download_path
+          ? `${videoId}.mp4`
+          : (res.video.audio_path ? res.video.audio_path.split(/[\\/]/).pop() : `${videoId}.m4a`);
+        setVideoSrc(resolveAuthMediaUrl(`/cache/${videoId}/${cachedFile}`));
+        setSourceTab("youtube");
+      }
       setLastRenderedClip(null);
       setClips(res.clips || []);
       setActiveClip(res.clips && res.clips.length > 0 ? res.clips[0] : null);
@@ -301,12 +427,14 @@ export default function StudioPage() {
 
   // Render Clip Action
   const handleRenderClip = async (clip: ClipCandidate) => {
-    if (!activeVideoId || renderingClipId !== null) return;
+    if (!activeVideoId || renderingClipId !== null || isRenderingRef.current) return;
+    isRenderingRef.current = true;
+    const targetVid = activeVideoId;
     setRenderingClipId(clip.clip_id);
     setErrorMessage(null);
     try {
       const res = await renderClip(
-        activeVideoId,
+        targetVid,
         clip.clip_id,
         settings,
         { clip_id: clip.clip_id, start_sec: clip.start_sec, end_sec: clip.end_sec },
@@ -339,6 +467,7 @@ export default function StudioPage() {
       console.error("Render failed", err);
       setErrorMessage(err.message || "Render failed");
     } finally {
+      isRenderingRef.current = false;
       setRenderingClipId(null);
     }
   };
@@ -518,7 +647,7 @@ export default function StudioPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-studio-900 border border-tally-emerald/40 text-tally-emerald rounded text-xs font-mono">
             <div className="flex items-center gap-2.5 min-w-0">
               <CheckCircle2 className="w-4 h-4 text-tally-emerald shrink-0" />
-              <span className="truncate">{successMessage}</span>
+              <span className="break-words">{successMessage}</span>
             </div>
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
               {lastRenderedClip && (() => {
@@ -561,13 +690,25 @@ export default function StudioPage() {
           </div>
         )}
 
-        {/* URL Input & Pipeline Controls */}
+        {/* URL / Local Video Input & Pipeline Controls */}
         <StudioWorkspace
+          sourceTab={sourceTab}
+          setSourceTab={setSourceTab}
           url={url}
           setUrl={setUrl}
           settings={settings}
           setSettings={setSettings}
           onAnalyze={handleAnalyze}
+          onAnalyzeLocal={handleAnalyzeLocal}
+          localPickerAvailable={localPickerAvailable}
+          localSelection={localSelection}
+          setLocalSelection={setLocalSelection}
+          audioTrackMode={audioTrackMode}
+          setAudioTrackMode={setAudioTrackMode}
+          contentPreset={contentPreset}
+          setContentPreset={setContentPreset}
+          userContextHint={userContextHint}
+          setUserContextHint={setUserContextHint}
           isAnalyzing={isAnalyzing}
           manualPrompt={manualPrompt}
           videoId={activeVideoId}
@@ -583,6 +724,7 @@ export default function StudioPage() {
           <div className="lg:col-span-6 xl:col-span-6 space-y-6">
             <HeatmapTimeline
               videoSrc={videoSrc}
+              posterUrl={thumbnailUrl}
               durationSec={durationSec}
               heatmap={heatmap}
               audioSpikes={audioSpikes}
@@ -644,7 +786,7 @@ export default function StudioPage() {
               </div>
               <h3 className="text-sm font-medium text-studio-200 tracking-tight">Workstation ready for ingest</h3>
               <p className="text-xs text-studio-400 mt-1 max-w-md">
-                Paste a long-form YouTube video URL above or load from Smart Cache to extract 9:16 viral candidate clips using multi-modal retention & audio spike convergence.
+                Paste a long-form YouTube video URL, switch to Local Video (PC), or load from Smart Cache to extract 9:16 viral candidate clips using multi-modal retention &amp; audio spike convergence.
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs font-mono">
                 <span className="text-studio-500 text-[11px]">Quick test:</span>

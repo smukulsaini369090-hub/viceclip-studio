@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 
+import aiosqlite
 from fastapi import APIRouter, HTTPException, Path as ApiPath, Query
 
 from app.db.database import (
@@ -53,6 +54,11 @@ async def log_vault_entry_endpoint(entry: RetentionVaultEntry) -> dict:
             "id": new_id,
             "message": "Performance metrics logged into Retention Vault",
         }
+    except aiosqlite.IntegrityError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Referenced video '{entry.video_id}' does not exist in cache.",
+        )
     except Exception as exc:
         logger.error("Failed to log retention vault entry: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to log Retention Vault metrics.")
@@ -68,12 +74,16 @@ async def update_vault_entry_endpoint(
     if not update_data:
         raise HTTPException(status_code=400, detail="No valid update fields provided")
 
-    await vault_update_entry(entry_id, update_data)
+    updated = await vault_update_entry(entry_id, update_data)
+    if updated == 0:
+        raise HTTPException(status_code=404, detail=f"Vault entry #{entry_id} not found")
     return {"success": True, "message": f"Vault entry #{entry_id} updated"}
 
 
 @router.delete("/{entry_id}")
 async def delete_vault_entry_endpoint(entry_id: int = ApiPath(..., ge=1)) -> dict:
     """Removes a record from the Retention Vault."""
-    await vault_delete_entry(entry_id)
+    deleted = await vault_delete_entry(entry_id)
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail=f"Vault entry #{entry_id} not found")
     return {"success": True, "message": f"Vault entry #{entry_id} deleted"}

@@ -3,8 +3,12 @@ import type {
   BatchJob,
   CachedVideo,
   ClipCandidate,
+  ContentPreset,
   CropOverride,
   GeminiTestResult,
+  LocalCapabilities,
+  LocalMediaMetadata,
+  LocalSelection,
   RenderSettings,
   RetentionVaultEntry,
   SettingsResponse,
@@ -44,6 +48,16 @@ export function resolveMediaUrl(pathOrUrl?: string | null): string {
   }
   const normalized = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
   return `${getWorkerBaseUrl()}${normalized}`;
+}
+
+export function resolveAuthMediaUrl(pathOrUrl?: string | null): string {
+  const resolved = resolveMediaUrl(pathOrUrl);
+  if (!resolved) return "";
+  const base = getWorkerBaseUrl();
+  if (resolved.startsWith(base)) {
+    return appendTokenQuery(resolved);
+  }
+  return resolved;
 }
 
 export interface ClipMediaUrls {
@@ -97,13 +111,42 @@ export function getClipMediaUrls(
       : "";
 
   return {
-    previewAUrl: appendTokenQuery(resolveMediaUrl(rawPreviewA)),
-    previewBUrl: appendTokenQuery(resolveMediaUrl(rawPreviewB)),
-    downloadAUrl: appendTokenQuery(resolveMediaUrl(rawDownloadA)),
-    downloadBUrl: appendTokenQuery(resolveMediaUrl(rawDownloadB)),
-    coverUrl: appendTokenQuery(resolveMediaUrl(rawCover)),
-    coverDownloadUrl: appendTokenQuery(resolveMediaUrl(rawCoverDownload)),
+    previewAUrl: resolveAuthMediaUrl(rawPreviewA),
+    previewBUrl: resolveAuthMediaUrl(rawPreviewB),
+    downloadAUrl: resolveAuthMediaUrl(rawDownloadA),
+    downloadBUrl: resolveAuthMediaUrl(rawDownloadB),
+    coverUrl: resolveAuthMediaUrl(rawCover),
+    coverDownloadUrl: resolveAuthMediaUrl(rawCoverDownload),
   };
+}
+
+function formatApiError(status: number, body: unknown): string {
+  if (body && typeof body === "object") {
+    const rec = body as Record<string, unknown>;
+    if (typeof rec.message === "string" && rec.message.trim()) {
+      const hint = typeof rec.recovery_action === "string" && rec.recovery_action.trim()
+        ? ` ${rec.recovery_action.trim()}`
+        : "";
+      return `${rec.message.trim()}${hint}`;
+    }
+    const detail = rec.detail;
+    if (typeof detail === "string" && detail.trim()) {
+      return detail.trim();
+    }
+    if (Array.isArray(detail)) {
+      const joined = detail
+        .map((item) => {
+          if (item && typeof item === "object" && "msg" in item) {
+            return String((item as Record<string, unknown>).msg);
+          }
+          return String(item);
+        })
+        .filter(Boolean)
+        .join("; ");
+      if (joined) return joined;
+    }
+  }
+  return `Request failed (${status})`;
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -119,10 +162,10 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     let errMsg = `Request failed (${res.status})`;
     try {
-      const errJson = await res.json();
-      errMsg = errJson.detail || errMsg;
+      const errJson: unknown = await res.json();
+      errMsg = formatApiError(res.status, errJson);
     } catch {
-      // fallback
+      // non-JSON fallback
     }
     throw new Error(errMsg);
   }
@@ -150,6 +193,193 @@ export async function analyzeVideo(
   return request("/api/analyze", {
     method: "POST",
     body: JSON.stringify({ url, settings }),
+  });
+}
+
+// ── Local Video Ingest ──────────────────────────────────────────────────────
+
+export async function getCapabilities(): Promise<LocalCapabilities> {
+  return request("/api/capabilities");
+}
+
+export async function pickLocalVideoNative(): Promise<
+  | { success: true; cancelled: true }
+  | ({ success: true; cancelled: false } & LocalSelection)
+> {
+  return request("/api/ingest/local/pick", {
+    method: "POST",
+  });
+}
+
+export async function initLocalUpload(
+  filename: string,
+  fileSizeBytes: number,
+  contentType?: string,
+  signal?: AbortSignal
+): Promise<{
+  success: boolean;
+  upload_id: string;
+  video_id: string;
+  filename: string;
+  expected_size_bytes: number;
+  chunk_size_bytes: number;
+}> {
+  return request("/api/ingest/local/upload/init", {
+    method: "POST",
+    body: JSON.stringify({
+      filename,
+      file_size_bytes: fileSizeBytes,
+      content_type: contentType || undefined,
+    }),
+    signal,
+  });
+}
+
+export async function uploadLocalChunk(
+  uploadId: string,
+  chunk: Blob,
+  offset: number,
+  signal?: AbortSignal
+): Promise<{
+  success: boolean;
+  upload_id: string;
+  received_bytes: number;
+  expected_size_bytes: number;
+}> {
+  const url = `${getWorkerBaseUrl()}/api/ingest/local/upload/${encodeURIComponent(uploadId)}/chunk?offset=${offset}`;
+  const tok = getWorkerToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/octet-stream",
+    ...(tok ? { "X-Worker-Token": tok } : {}),
+  };
+
+  const res = await fetch(url, {
+    method: "PUT",
+    headers,
+    body: chunk,
+    signal,
+  });
+  if (!res.ok) {
+    let errMsg = `Chunk upload failed (${res.status})`;
+    try {
+      const errJson: unknown = await res.json();
+      errMsg = formatApiError(res.status, errJson);
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(errMsg);
+  }
+  return res.json();
+}
+
+export async function completeLocalUpload(
+  uploadId: string,
+  signal?: AbortSignal
+): Promise<{ success: boolean } & LocalSelection> {
+  return request(`/api/ingest/local/upload/${encodeURIComponent(uploadId)}/complete`, {
+    method: "POST",
+    signal,
+  });
+}
+
+export async function cancelLocalUpload(uploadId: string): Promise<{
+  success: boolean;
+  cancelled: boolean;
+  upload_id: string;
+}> {
+  return request(`/api/ingest/local/upload/${encodeURIComponent(uploadId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function uploadLocalFileChunked(
+  file: File,
+  options: {
+    onProgress?: (uploadedBytes: number, totalBytes: number) => void;
+    signal?: AbortSignal;
+    onSessionReady?: (uploadId: string) => void;
+  } = {}
+): Promise<LocalSelection> {
+  const init = await initLocalUpload(file.name, file.size, file.type || undefined, options.signal);
+  const uploadId = init.upload_id;
+  options.onSessionReady?.(uploadId);
+
+  const chunkSize = init.chunk_size_bytes > 0 ? init.chunk_size_bytes : 8 * 1024 * 1024;
+  let offset = 0;
+
+  try {
+    options.onProgress?.(0, file.size);
+    while (offset < file.size) {
+      if (options.signal?.aborted) {
+        throw new DOMException("Upload cancelled by user", "AbortError");
+      }
+      const end = Math.min(offset + chunkSize, file.size);
+      const slice = file.slice(offset, end);
+
+      let chunkRes: { received_bytes: number } | null = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          chunkRes = await uploadLocalChunk(uploadId, slice, offset, options.signal);
+          break;
+        } catch (chunkErr) {
+          if (options.signal?.aborted || (chunkErr instanceof DOMException && chunkErr.name === "AbortError")) {
+            throw chunkErr;
+          }
+          if (attempt >= 1) throw chunkErr;
+        }
+      }
+      if (!chunkRes || chunkRes.received_bytes <= offset) {
+        throw new Error("Upload stalled: server did not advance byte offset.");
+      }
+      offset = chunkRes.received_bytes;
+      options.onProgress?.(offset, file.size);
+    }
+    const completed = await completeLocalUpload(uploadId, options.signal);
+    return {
+      selection_token: completed.selection_token,
+      video_id: completed.video_id,
+      filename: completed.filename,
+      storage_mode: completed.storage_mode,
+      size_bytes: completed.size_bytes,
+      media_metadata: completed.media_metadata,
+      preview_url: completed.preview_url,
+    };
+  } catch (err) {
+    try {
+      await cancelLocalUpload(uploadId);
+    } catch {
+      // single-owner cleanup (may already be deleted on abort)
+    }
+    throw err;
+  }
+}
+
+export async function analyzeLocalVideo(payload: {
+  selection_token: string;
+  audio_track_mode: string;
+  content_preset: ContentPreset;
+  user_context_hint?: string;
+  settings?: RenderSettings;
+}): Promise<{
+  success: boolean;
+  cached: boolean;
+  video_id: string;
+  source_type: "local_file";
+  local_storage_mode: "reference" | "uploaded";
+  title: string;
+  channel: string;
+  duration_sec: number;
+  thumbnail_url: string;
+  download_path: string;
+  audio_path: string;
+  stream_url: string;
+  media_metadata: LocalMediaMetadata;
+  clips: ClipCandidate[];
+  manual_prompt?: string | null;
+}> {
+  return request("/api/ingest/local/analyze", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 
@@ -290,11 +520,17 @@ export async function getSystemStatus(): Promise<SystemStatus> {
 
 export async function probeWorkerConnection(rawUrl: string, token?: string): Promise<SystemStatus> {
   const base = normalizeWorkerUrl(rawUrl);
-  const res = await fetch(`${base}/api/status`, { method: "GET" });
+  const res = await fetch(`${base}/api/status`, {
+    method: "GET",
+    signal: typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(8000) : undefined,
+  });
   if (!res.ok) {
     throw new Error(`Worker status check failed (${res.status})`);
   }
   const status: SystemStatus = await res.json();
+  if (!status || typeof status.encoder !== "string") {
+    throw new Error("Target URL did not respond with a valid ViceClip Studio status payload.");
+  }
   if (status.auth_required) {
     const cleanTok = (token || "").trim();
     if (!cleanTok) {
@@ -303,6 +539,7 @@ export async function probeWorkerConnection(rawUrl: string, token?: string): Pro
     const authRes = await fetch(`${base}/api/settings`, {
       method: "GET",
       headers: { "X-Worker-Token": cleanTok },
+      signal: typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(8000) : undefined,
     });
     if (!authRes.ok) {
       throw new Error("Worker access token rejected (401). Check your token.");

@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -19,9 +20,13 @@ from typing import Optional
 from pydantic import Field
 from pydantic_settings import BaseSettings
 
+from app.core.proc_utils import WIN_CREATE_NO_WINDOW, atomic_write_text, run_subprocess_safe
+
 logger = logging.getLogger("viceclip.config")
 
-_WIN_CREATE_NO_WINDOW: int = 0x08000000 if sys.platform == "win32" else 0
+_WIN_CREATE_NO_WINDOW: int = WIN_CREATE_NO_WINDOW
+_NVML_LOCK = threading.Lock()
+_ENV_FILE_PATH: Path = Path(__file__).resolve().parents[2] / ".env"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -30,14 +35,8 @@ _WIN_CREATE_NO_WINDOW: int = 0x08000000 if sys.platform == "win32" else 0
 
 
 def _run_silent(cmd: list[str], timeout: int = 15) -> subprocess.CompletedProcess:
-    """Run a subprocess with no visible console window on Windows."""
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        creationflags=_WIN_CREATE_NO_WINDOW,
-    )
+    """Run a subprocess with no visible console window and safe tree cleanup."""
+    return run_subprocess_safe(cmd, timeout=timeout, check=False, text=True)
 
 
 def check_ffmpeg_available(ffmpeg_path: str = "ffmpeg") -> bool:
@@ -95,23 +94,35 @@ def get_vram_total_mb() -> int:
     Total GPU VRAM in MB.  Tries pynvml first, falls back to nvidia-smi,
     then defaults to 6144 (RTX 3050 Laptop).
     """
-    try:
-        import pynvml
-        pynvml.nvmlInit()
-        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-        info = pynvml.nvmlDeviceGetMemoryInfo(handle)
-        total = int(info.total / (1024 * 1024))
-        pynvml.nvmlShutdown()
-        return total
-    except Exception:
-        pass
+    with _NVML_LOCK:
+        initialized = False
+        try:
+            import pynvml
+
+            pynvml.nvmlInit()
+            initialized = True
+            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            return int(info.total / (1024 * 1024))
+        except Exception as exc:
+            logger.debug("pynvml total VRAM probe unavailable: %s", exc)
+        finally:
+            if initialized:
+                try:
+                    import pynvml
+
+                    pynvml.nvmlShutdown()
+                except Exception as exc:
+                    logger.debug("pynvml shutdown skipped: %s", exc)
 
     try:
         result = _run_silent(
             ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"]
         )
         if result.returncode == 0:
-            return int(result.stdout.strip())
+            lines = [ln.strip() for ln in result.stdout.splitlines() if ln.strip()]
+            if lines:
+                return int(lines[0].split(",")[0].strip())
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError, ValueError):
         pass
 
@@ -127,7 +138,7 @@ class ViceClipSettings(BaseSettings):
     """Central configuration loaded from ``.env`` with sane Windows defaults."""
 
     # ── Gemini API ────────────────────────────────────────────────────────────
-    gemini_api_key: str = Field(default="", description="Gemini API key")
+    gemini_api_key: str = Field(default="", description="Gemini API key", repr=False)
     gemini_fast_model: str = Field(default="gemini-3.5-flash-lite")
     gemini_deep_model: str = Field(default="gemini-3.5-flash-lite")
 
@@ -141,9 +152,10 @@ class ViceClipSettings(BaseSettings):
     ffmpeg_path: str = Field(default="ffmpeg")
     ffprobe_path: str = Field(default="ffprobe")
     nvenc_preset: str = Field(default="p4")
-    nvenc_cq: int = Field(default=19)
+    nvenc_cq: int = Field(default=19, ge=0, le=51)
     nvenc_bitrate: str = Field(default="10M")
-    target_fps: int = Field(default=60)
+    target_fps: int = Field(default=60, ge=24, le=120)
+    default_caption_theme: str = Field(default="vice_city_neon")
 
     # ── Whisper ──────────────────────────────────────────────────────────────
     whisper_model_size: str = Field(default="small")
@@ -156,11 +168,11 @@ class ViceClipSettings(BaseSettings):
 
     # ── Server & Cloud Worker Configuration ───────────────────────────────────
     backend_host: str = Field(default="127.0.0.1")
-    backend_port: int = Field(default=8000)
-    frontend_port: int = Field(default=3000)
+    backend_port: int = Field(default=8000, ge=1, le=65535)
+    frontend_port: int = Field(default=3000, ge=1, le=65535)
     worker_mode: str = Field(default="auto", description="auto | local | cloud")
     cors_origins: str = Field(default="", description="Comma-separated extra CORS origins for cloud UIs")
-    worker_access_token: str = Field(default="", description="Optional bearer/header token protecting public cloud API routes")
+    worker_access_token: str = Field(default="", description="Optional bearer/header token protecting public cloud API routes", repr=False)
 
     # ── Runtime capabilities (populated by check_capabilities) ───────────────
     _capabilities_scanned: bool = False
@@ -171,7 +183,7 @@ class ViceClipSettings(BaseSettings):
     _vram_total_mb: int = 6144
 
     model_config = {
-        "env_file": ".env",
+        "env_file": str(_ENV_FILE_PATH),
         "env_file_encoding": "utf-8",
         "extra": "ignore",
     }
@@ -312,6 +324,30 @@ class ViceClipSettings(BaseSettings):
         return "h264_nvenc" if self._nvenc_available else "libx264"
 
     @property
+    def resolved_ffprobe_path(self) -> str:
+        """Resolve ffprobe adjacent to discovered ffmpeg_path, falling back to PATH."""
+        import shutil
+
+        if self.ffprobe_path and self.ffprobe_path != "ffprobe" and Path(self.ffprobe_path).is_file():
+            return str(Path(self.ffprobe_path).resolve())
+        found = shutil.which(self.ffprobe_path or "ffprobe")
+        if found:
+            return found
+        if self.ffmpeg_path:
+            ff_p = Path(self.ffmpeg_path)
+            if ff_p.is_file():
+                sibling_name = "ffprobe.exe" if sys.platform == "win32" else "ffprobe"
+                sibling = ff_p.resolve().parent / sibling_name
+                if sibling.is_file():
+                    return str(sibling)
+        return self.ffprobe_path or "ffprobe"
+
+    @property
+    def local_picker_available(self) -> bool:
+        """True only when running on a local Windows desktop backend (never Docker/cloud)."""
+        return sys.platform == "win32" and self.resolved_worker_mode != "cloud"
+
+    @property
     def encoder_params(self) -> list[str]:
         """FFmpeg encoder CLI flags for the best available encoder."""
         if self._nvenc_available:
@@ -378,7 +414,7 @@ class ViceClipSettings(BaseSettings):
         return (Path(self.cache_dir).resolve() / "ytdlp_auth.json").resolve()
 
     def load_persisted_ytdlp_auth(self) -> None:
-        """Load persisted browser choice from git-ignored cache metadata."""
+        """Load persisted non-secret user prefs & browser choice from cache metadata."""
         import json
 
         meta = self.managed_auth_meta_path
@@ -388,18 +424,25 @@ class ViceClipSettings(BaseSettings):
                 browser = str(data.get("ytdlp_cookies_browser", "") or "").strip().lower()
                 if browser and not self.ytdlp_cookies_browser:
                     self.ytdlp_cookies_browser = browser
-            except (OSError, ValueError):
-                pass
+                theme = str(data.get("default_caption_theme", "") or "").strip()
+                if theme in ("vice_city_neon", "rockstar_bold", "clean_minimal"):
+                    self.default_caption_theme = theme
+            except (OSError, ValueError) as exc:
+                logger.debug("Could not read persisted auth/prefs metadata: %s", exc)
 
     def save_persisted_ytdlp_auth(self) -> None:
-        """Persist non-secret browser selection into git-ignored cache metadata."""
+        """Atomically persist non-secret browser selection & caption theme."""
         import json
 
-        meta = self.managed_auth_meta_path
-        meta.parent.mkdir(parents=True, exist_ok=True)
-        meta.write_text(
-            json.dumps({"ytdlp_cookies_browser": (self.ytdlp_cookies_browser or "").strip().lower()}),
+        payload = {
+            "ytdlp_cookies_browser": (self.ytdlp_cookies_browser or "").strip().lower(),
+            "default_caption_theme": self.default_caption_theme,
+        }
+        atomic_write_text(
+            self.managed_auth_meta_path,
+            json.dumps(payload),
             encoding="utf-8",
+            posix_mode=0o600,
         )
 
     @property
@@ -451,17 +494,12 @@ class ViceClipSettings(BaseSettings):
 
     def ffmpeg_safe_path(self, path: str | Path) -> str:
         """
-        Convert a Windows path to FFmpeg-safe format for filter strings.
-
-        Rules applied:
-          1. Backslashes → forward slashes
-          2. Drive-letter colon is escaped  ``C:`` → ``C\\:``
-          3. Single quotes are escaped for FFmpeg filter quoting
+        Escape a filesystem path safely for FFmpeg filtergraph arguments (`ass=`, `subtitles=`).
+        Handles Windows drive colons, Unicode paths, quotes, brackets, commas, semicolons, and `=`.
         """
         s = str(Path(path).resolve()).replace("\\", "/")
-        if len(s) >= 2 and s[1] == ":":
-            s = s[0] + "\\:" + s[2:]
-        s = s.replace("'", "'\\''")
+        for ch in (":", "'", ",", ";", "[", "]", "="):
+            s = s.replace(ch, f"\\{ch}")
         return s
 
     def ffmpeg_ass_path(self, path: str | Path) -> str:

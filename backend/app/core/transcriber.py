@@ -13,6 +13,8 @@ Word-level transcription via ``faster-whisper`` on CUDA (``int8_float16``).
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
 import unicodedata
 from pathlib import Path
 from typing import Optional
@@ -22,6 +24,37 @@ from app.core.vram_manager import GPUStage, get_vram_manager, flush_gpu_memory
 from app.db.models import TranscriptSegment
 
 logger = logging.getLogger("viceclip.transcriber")
+_WIN_CREATE_NO_WINDOW: int = 0x08000000 if os.name == "nt" else 0
+
+
+def _decode_audio_ffmpeg_16k(audio_path: str):
+    """
+    Decode audio/video file to 16 kHz mono float32 NumPy waveform via FFmpeg.
+    Prevents faster-whisper PyAV decode_audio compatibility errors across av >= 19.
+    """
+    import numpy as np
+
+    src = str(Path(audio_path).resolve())
+    ffmpeg_bin = get_settings().ffmpeg_path
+    cmd = [
+        ffmpeg_bin,
+        "-nostdin",
+        "-loglevel", "error",
+        "-threads", "0",
+        "-i", src,
+        "-f", "f32le",
+        "-acodec", "pcm_f32le",
+        "-ac", "1",
+        "-ar", "16000",
+        "-",
+    ]
+    from app.core.proc_utils import run_subprocess_safe
+
+    res = run_subprocess_safe(cmd, timeout=240, check=True, text=False)
+    audio_np = np.frombuffer(res.stdout or b"", dtype=np.float32).copy()
+    if audio_np.size == 0:
+        raise RuntimeError(f"FFmpeg decoded 0 audio samples from {audio_path}")
+    return audio_np
 
 
 def _group_segments_for_whisperx(
@@ -310,10 +343,17 @@ def _run_whisper_sync(
             compute_type=actual_compute,
         )
 
+        # ── Decode audio via FFmpeg 16kHz PCM (avoids PyAV metadata_errors mismatch) ─
+        try:
+            whisper_input = _decode_audio_ffmpeg_16k(audio_path)
+        except Exception as dec_exc:
+            logger.debug("FFmpeg 16kHz pre-decode skipped (%s) — passing path to faster-whisper", dec_exc)
+            whisper_input = audio_path
+
         # ── Transcribe with Silero VAD + word-level timestamps ───────────────
         try:
             raw_segments, info = model.transcribe(
-                audio_path,
+                whisper_input,
                 word_timestamps=True,
                 language=language,
                 task=task,
@@ -328,7 +368,7 @@ def _run_whisper_sync(
         except Exception as vad_exc:
             logger.warning("Silero VAD pass failed (%s) — retrying without VAD", vad_exc)
             raw_segments, info = model.transcribe(
-                audio_path,
+                whisper_input,
                 word_timestamps=True,
                 language=language,
                 task=task,
@@ -355,7 +395,7 @@ def _run_whisper_sync(
                         continue
                     w_start = round(word.start, 3)
                     w_end = max(w_start + 0.04, round(word.end, 3))
-                    w_prob = round(word.probability, 4)
+                    w_prob = max(0.0, min(1.0, round(float(word.probability or 0.0), 4)))
 
                     starts_combining = unicodedata.category(clean_tok[0]) in ("Mn", "Mc")
                     no_leading_space = bool(raw_tok) and not raw_tok[0].isspace()
@@ -376,12 +416,17 @@ def _run_whisper_sync(
             else:
                 seg_text = (segment.text or "").strip()
                 if seg_text:
+                    import math
+
+                    seg_conf = 0.0
+                    if segment.avg_logprob is not None and math.isfinite(segment.avg_logprob):
+                        seg_conf = max(0.0, min(1.0, round(math.exp(float(segment.avg_logprob)), 4)))
                     segments_out.append(
                         TranscriptSegment(
                             text=seg_text,
                             start=round(segment.start, 3),
                             end=max(round(segment.start, 3) + 0.05, round(segment.end, 3)),
-                            confidence=min(1.0, max(0.0, round(segment.avg_logprob, 4))) if segment.avg_logprob else 0.0,
+                            confidence=seg_conf,
                         )
                     )
 

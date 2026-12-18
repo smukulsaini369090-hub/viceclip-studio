@@ -6,6 +6,8 @@ import {
   Check,
   Code,
   Copy,
+  Globe,
+  HardDrive,
   Languages,
   Loader2,
   Mic,
@@ -24,14 +26,27 @@ import {
 import type React from "react";
 import { useEffect, useState } from "react";
 import { parseManualGemini } from "@/lib/api";
-import type { RenderSettings } from "@/types";
+import { LocalVideoPanel } from "@/components/LocalVideoPanel";
+import type { ContentPreset, LocalSelection, RenderSettings } from "@/types";
 
 interface StudioWorkspaceProps {
+  sourceTab: "youtube" | "local";
+  setSourceTab: (tab: "youtube" | "local") => void;
   url: string;
   setUrl: (url: string) => void;
   settings: RenderSettings;
   setSettings: React.Dispatch<React.SetStateAction<RenderSettings>>;
   onAnalyze: () => void;
+  onAnalyzeLocal: () => void;
+  localPickerAvailable: boolean;
+  localSelection: LocalSelection | null;
+  setLocalSelection: (sel: LocalSelection | null) => void;
+  audioTrackMode: string;
+  setAudioTrackMode: (mode: string) => void;
+  contentPreset: ContentPreset;
+  setContentPreset: (preset: ContentPreset) => void;
+  userContextHint: string;
+  setUserContextHint: (hint: string) => void;
   isAnalyzing: boolean;
   manualPrompt: string | null;
   videoId: string | null;
@@ -39,11 +54,23 @@ interface StudioWorkspaceProps {
 }
 
 export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
+  sourceTab,
+  setSourceTab,
   url,
   setUrl,
   settings,
   setSettings,
   onAnalyze,
+  onAnalyzeLocal,
+  localPickerAvailable,
+  localSelection,
+  setLocalSelection,
+  audioTrackMode,
+  setAudioTrackMode,
+  contentPreset,
+  setContentPreset,
+  userContextHint,
+  setUserContextHint,
   isAnalyzing,
   manualPrompt,
   videoId,
@@ -100,37 +127,89 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
   return (
     <div className="bg-studio-800 border border-studio-600 rounded-xl p-4 sm:p-5 shadow-studio-card">
-      {/* URL Input Bar */}
-      <div className="flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
-          <input
-            type="text"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="Paste YouTube URL or video ID (e.g. https://youtu.be/...)"
-            disabled={isAnalyzing}
-            className="w-full bg-studio-950 border border-studio-600 focus:border-studio-400 rounded-lg px-3.5 py-2.5 text-xs font-mono text-studio-100 placeholder-studio-400 outline-none transition-colors disabled:opacity-50"
-          />
-        </div>
+      {/* Dual-Mode Source Switcher */}
+      <div
+        role="tablist"
+        aria-label="Video source mode"
+        className="inline-flex items-center p-1 mb-3.5 rounded-lg bg-studio-950 border border-studio-700"
+      >
         <button
           type="button"
-          onClick={onAnalyze}
-          disabled={isAnalyzing || !url.trim()}
-          className="px-5 py-2.5 bg-studio-100 hover:bg-white disabled:opacity-40 text-studio-950 font-medium text-xs rounded-lg transition-colors flex items-center justify-center gap-2 shadow-studio-raised disabled:shadow-none whitespace-nowrap"
+          role="tab"
+          aria-selected={sourceTab === "youtube"}
+          onClick={() => setSourceTab("youtube")}
+          className={`min-h-[34px] px-3 py-1.5 rounded-md text-xs font-mono transition-colors flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally-amber/60 ${
+            sourceTab === "youtube"
+              ? "bg-studio-700 text-studio-100 border border-studio-500 font-medium"
+              : "text-studio-400 hover:text-studio-200 border border-transparent"
+          }`}
         >
-          {isAnalyzing ? (
-            <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Analyzing…</span>
-            </>
-          ) : (
-            <>
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Analyze video</span>
-            </>
-          )}
+          <Globe className="w-3.5 h-3.5 shrink-0" />
+          <span>YouTube Link</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sourceTab === "local"}
+          onClick={() => setSourceTab("local")}
+          className={`min-h-[34px] px-3 py-1.5 rounded-md text-xs font-mono transition-colors flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally-emerald/60 ${
+            sourceTab === "local"
+              ? "bg-studio-700 text-studio-100 border border-tally-emerald/60 font-medium"
+              : "text-studio-400 hover:text-studio-200 border border-transparent"
+          }`}
+        >
+          <HardDrive className="w-3.5 h-3.5 shrink-0" />
+          <span>Local Video (PC)</span>
         </button>
       </div>
+
+      {sourceTab === "youtube" ? (
+        /* URL Input Bar */
+        <div className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <input
+              type="text"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="Paste YouTube URL or video ID (e.g. https://youtu.be/...)"
+              disabled={isAnalyzing}
+              className="w-full bg-studio-950 border border-studio-600 focus:border-studio-400 rounded-lg px-3.5 py-2.5 text-xs font-mono text-studio-100 placeholder-studio-400 outline-none transition-colors disabled:opacity-50"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={onAnalyze}
+            disabled={isAnalyzing || !url.trim()}
+            className="px-5 py-2.5 bg-studio-100 hover:bg-white disabled:opacity-40 text-studio-950 font-medium text-xs rounded-lg transition-colors flex items-center justify-center gap-2 shadow-studio-raised disabled:shadow-none whitespace-nowrap"
+          >
+            {isAnalyzing ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Analyzing…</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Analyze video</span>
+              </>
+            )}
+          </button>
+        </div>
+      ) : (
+        <LocalVideoPanel
+          localPickerAvailable={localPickerAvailable}
+          selection={localSelection}
+          setSelection={setLocalSelection}
+          audioTrackMode={audioTrackMode}
+          setAudioTrackMode={setAudioTrackMode}
+          contentPreset={contentPreset}
+          setContentPreset={setContentPreset}
+          userContextHint={userContextHint}
+          setUserContextHint={setUserContextHint}
+          onAnalyzeLocal={onAnalyzeLocal}
+          isAnalyzing={isAnalyzing}
+        />
+      )}
 
       {/* Feature Toggles Strip */}
       <div className="mt-3.5 pt-3.5 border-t border-studio-600 flex flex-wrap items-center gap-1.5">
@@ -431,7 +510,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => setShowManualModal(true)}
-            className="ml-auto px-3 py-1.5 rounded-md bg-studio-700 hover:bg-studio-650 border border-tally-amber/40 text-tally-amber hover:text-white text-xs font-mono tracking-tight transition-all flex items-center gap-1.5 btn-tactile shadow-studio-card"
+            className="ml-auto px-3 py-1.5 rounded-md bg-studio-700 hover:bg-studio-600 border border-tally-amber/40 text-tally-amber hover:text-white text-xs font-mono tracking-tight transition-all flex items-center gap-1.5 btn-tactile shadow-studio-card"
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>Open manual prompt ingest</span>

@@ -95,10 +95,10 @@ def _select_persistent_facecam_cluster(
     if len(best_cluster) < min_frames:
         return None
 
-    avg_x = float(np.median([b.x for b in best_cluster]))
-    avg_y = float(np.median([b.y for b in best_cluster]))
     avg_w = max(0.20, min(0.50, float(np.median([b.w for b in best_cluster]))))
     avg_h = max(0.25, min(0.55, float(np.median([b.h for b in best_cluster]))))
+    avg_x = max(0.0, min(1.0 - avg_w, float(np.median([b.x for b in best_cluster]))))
+    avg_y = max(0.0, min(1.0 - avg_h, float(np.median([b.y for b in best_cluster]))))
 
     logger.info(
         "Persistent facecam detected: x=%.2f, y=%.2f, w=%.2f, h=%.2f (%d/%d clustered frames)",
@@ -121,72 +121,72 @@ def detect_facecam_sync(
         logger.warning("Could not open video for facecam detection: %s", video_path)
         return None
 
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    if total_frames <= 0:
-        cap.release()
-        return None
-
-    sample_indices = np.linspace(0, total_frames - 1, sample_count, dtype=int)
-    per_frame_boxes: list[list[BoundingBox]] = []
-
     try:
-        import mediapipe as mp
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if total_frames <= 0:
+            return None
 
-        if hasattr(mp, "solutions") and hasattr(mp.solutions, "face_detection"):
-            mp_face = mp.solutions.face_detection
-            with mp_face.FaceDetection(
-                model_selection=1,
-                min_detection_confidence=min_detection_confidence,
-            ) as detector:
+        sample_indices = np.linspace(0, total_frames - 1, sample_count, dtype=int)
+        per_frame_boxes: list[list[BoundingBox]] = []
+
+        try:
+            import mediapipe as mp
+
+            if hasattr(mp, "solutions") and hasattr(mp.solutions, "face_detection"):
+                mp_face = mp.solutions.face_detection
+                with mp_face.FaceDetection(
+                    model_selection=1,
+                    min_detection_confidence=min_detection_confidence,
+                ) as detector:
+                    for idx in sample_indices:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
+                        ret, frame = cap.read()
+                        if not ret or frame is None:
+                            continue
+
+                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        results = detector.process(rgb)
+                        frame_hits: list[BoundingBox] = []
+                        if results.detections:
+                            for detection in results.detections:
+                                box = detection.location_data.relative_bounding_box
+                                pad_x = box.width * 0.4
+                                pad_y = box.height * 0.4
+                                x = max(0.0, box.xmin - pad_x)
+                                y = max(0.0, box.ymin - pad_y)
+                                w = min(1.0 - x, box.width + pad_x * 2)
+                                h = min(1.0 - y, box.height + pad_y * 2)
+                                frame_hits.append(BoundingBox(x=x, y=y, w=w, h=h))
+                        per_frame_boxes.append(frame_hits)
+            else:
+                raise AttributeError("mediapipe has no solutions")
+        except Exception:
+            per_frame_boxes = []
+            try:
+                cc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
                 for idx in sample_indices:
                     cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
                     ret, frame = cap.read()
                     if not ret or frame is None:
                         continue
 
-                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    results = detector.process(rgb)
-                    frame_hits: list[BoundingBox] = []
-                    if results.detections:
-                        for detection in results.detections:
-                            box = detection.location_data.relative_bounding_box
-                            pad_x = box.width * 0.4
-                            pad_y = box.height * 0.4
-                            x = max(0.0, box.xmin - pad_x)
-                            y = max(0.0, box.ymin - pad_y)
-                            w = min(1.0 - x, box.width + pad_x * 2)
-                            h = min(1.0 - y, box.height + pad_y * 2)
-                            frame_hits.append(BoundingBox(x=x, y=y, w=w, h=h))
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    faces = cc.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=5, minSize=(60, 60))
+                    ih, iw = frame.shape[:2]
+                    frame_hits = []
+                    for (fx, fy, fw, fh) in faces:
+                        pad_x = fw * 0.4
+                        pad_y = fh * 0.4
+                        x = max(0.0, (fx - pad_x) / iw)
+                        y = max(0.0, (fy - pad_y) / ih)
+                        w = min(1.0 - x, (fw + pad_x * 2) / iw)
+                        h = min(1.0 - y, (fh + pad_y * 2) / ih)
+                        frame_hits.append(BoundingBox(x=x, y=y, w=w, h=h))
                     per_frame_boxes.append(frame_hits)
-        else:
-            raise AttributeError("mediapipe has no solutions")
-    except Exception:
-        per_frame_boxes = []
-        try:
-            cc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-            for idx in sample_indices:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
-                ret, frame = cap.read()
-                if not ret or frame is None:
-                    continue
-
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                faces = cc.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=5, minSize=(60, 60))
-                ih, iw = frame.shape[:2]
-                frame_hits = []
-                for (fx, fy, fw, fh) in faces:
-                    pad_x = fw * 0.4
-                    pad_y = fh * 0.4
-                    x = max(0.0, (fx - pad_x) / iw)
-                    y = max(0.0, (fy - pad_y) / ih)
-                    w = min(1.0 - x, (fw + pad_x * 2) / iw)
-                    h = min(1.0 - y, (fh + pad_y * 2) / ih)
-                    frame_hits.append(BoundingBox(x=x, y=y, w=w, h=h))
-                per_frame_boxes.append(frame_hits)
-        except Exception as exc:
-            logger.warning("Face detection fallback error: %s", exc)
-
-    cap.release()
+            except Exception as exc:
+                logger.warning("Face detection fallback error: %s", exc)
+    finally:
+        cap.release()
 
     cluster_box = _select_persistent_facecam_cluster(per_frame_boxes, sample_count=sample_count)
     if cluster_box is not None:
@@ -218,12 +218,12 @@ def _compute_safe_gameplay_bounds(
     safe_min_x = 0.0
     safe_max_x = 1.0
 
-    # If facecam sits in bottom/mid left corner (overlapping vertical gameplay slice)
-    if (facecam_box.y + facecam_box.h) > 0.25 and fc_mid < 0.45 and fc_right <= 0.44:
-        safe_min_x = min(0.45, fc_right + 0.015)
-    # If facecam sits in bottom/mid right corner
-    elif (facecam_box.y + facecam_box.h) > 0.25 and fc_mid > 0.55 and fc_left >= 0.56:
-        safe_max_x = max(0.55, fc_left - 0.015)
+    # Clamp strictly outside any corner webcam overlapping the gameplay vertical slice
+    overlaps_vertically = (facecam_box.y + facecam_box.h) > y_norm and facecam_box.y < (y_norm + h_norm)
+    if overlaps_vertically and fc_mid < 0.45 and fc_right < 0.52:
+        safe_min_x = min(0.52, fc_right + 0.015)
+    elif overlaps_vertically and fc_mid > 0.55 and fc_left > 0.48:
+        safe_max_x = max(0.48, fc_left - 0.015)
 
     # Ensure span [safe_min_x, safe_max_x] can physically hold gameplay crop width
     if safe_max_x - safe_min_x < w_norm + 0.04:

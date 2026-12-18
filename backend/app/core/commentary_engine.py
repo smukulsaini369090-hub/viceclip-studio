@@ -253,22 +253,27 @@ def mix_commentary_with_gameplay_sync(
         "-i", str(Path(commentary_audio_path).resolve()),
         "-i", str(Path(gameplay_audio_path).resolve()),
         "-filter_complex",
-        f"[0:a]volume=1.1[voice];[1:a]volume={duck_factor:.3f}[gameplay];[voice][gameplay]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+        f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=1.1[voice];"
+        f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={duck_factor:.3f}[gameplay];"
+        f"[voice][gameplay]amix=inputs=2:duration=longest:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]",
         "-map", "[aout]",
         "-c:a", "aac", "-b:a", "192k",
         str(out_file),
     ]
 
     res = _run_cmd(cmd, timeout=60)
-    if res.returncode != 0:
+    if res.returncode != 0 or not out_file.is_file() or out_file.stat().st_size == 0:
         logger.warning("FFmpeg ducking mix failed (%d): %s. Falling back to voice only.", res.returncode, res.stderr)
         cmd_fb = [
             ffmpeg_bin, "-y", "-loglevel", "error",
             "-i", str(Path(commentary_audio_path).resolve()),
+            "-ac", "2", "-ar", "48000",
             "-c:a", "aac", "-b:a", "192k",
             str(out_file),
         ]
-        _run_cmd(cmd_fb)
+        res_fb = _run_cmd(cmd_fb)
+        if res_fb.returncode != 0 or not out_file.is_file() or out_file.stat().st_size == 0:
+            return str(Path(gameplay_audio_path).resolve())
 
     return str(out_file)
 

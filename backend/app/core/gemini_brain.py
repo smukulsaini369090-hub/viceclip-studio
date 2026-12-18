@@ -249,6 +249,9 @@ async def run_viral_brain_api(
     visual_spikes: list[VisualSpike],
     retention_vault_winners: list[dict],
     model_override: Optional[str] = None,
+    source_type: str = "youtube",
+    content_preset: str = "auto",
+    user_context_hint: Optional[str] = None,
 ) -> ViralBrainResponse:
     """
     Run the Viral Brain via the Gemini API (Auto Mode).
@@ -271,6 +274,9 @@ async def run_viral_brain_api(
         audio_spikes=audio_spikes,
         visual_spikes=visual_spikes,
         retention_vault_winners=retention_vault_winners,
+        source_type=source_type,
+        content_preset=content_preset,
+        user_context_hint=user_context_hint,
     )
 
     logger.info("Sending Viral Brain prompt to Gemini API (model=%s, prompt_len=%d)", model, len(prompt))
@@ -282,9 +288,13 @@ async def run_viral_brain_api(
         from google.genai import errors as genai_errors
         from google.genai import types
 
+        import random
+        import time
+        import httpx
+
         client = genai.Client(
             api_key=settings.gemini_api_key,
-            http_options=types.HttpOptions(timeout=25_000),
+            http_options=types.HttpOptions(timeout=20_000),
         )
 
         # Prioritized model cascade for 429/503 resilience
@@ -301,8 +311,11 @@ async def run_viral_brain_api(
                 models_to_try.append(candidate)
 
         last_exc: Optional[Exception] = None
+        deadline = time.monotonic() + 75.0
 
-        for target_model in models_to_try:
+        for m_idx, target_model in enumerate(models_to_try):
+            if time.monotonic() >= deadline:
+                break
             for use_structured_schema in (True, False):
                 try:
                     cfg_kwargs: dict = {
@@ -320,33 +333,45 @@ async def run_viral_brain_api(
                     )
 
                     parsed_obj = getattr(response, "parsed", None)
-                    if isinstance(parsed_obj, ViralBrainResponse) and parsed_obj.clips:
-                        return parsed_obj
+                    parsed_resp = (
+                        parsed_obj
+                        if isinstance(parsed_obj, ViralBrainResponse) and parsed_obj.clips
+                        else None
+                    )
+                    if parsed_resp is None:
+                        raw_text = _extract_response_text(response)
+                        if not raw_text.strip():
+                            raise RuntimeError("Gemini returned an empty response")
+                        parsed_resp = parse_viral_brain_response(raw_text)
 
-                    raw_text = _extract_response_text(response)
-                    if not raw_text.strip():
-                        raise RuntimeError("Gemini returned an empty response")
-                    return parse_viral_brain_response(raw_text)
+                    # Clamp returned clip ranges safely within video duration
+                    if video_duration_sec > 0:
+                        for clip in parsed_resp.clips:
+                            clip.start_sec = max(0.0, min(clip.start_sec, max(0.0, video_duration_sec - 0.5)))
+                            clip.end_sec = max(clip.start_sec + 0.5, min(clip.end_sec, video_duration_sec))
+                    return parsed_resp
 
                 except genai_errors.ServerError as exc:
-                    # 503/5xx capacity spike: move immediately to next backup model
                     last_exc = exc
-                    logger.warning("Gemini %s returned ServerError (%s) — failing over", target_model, exc)
+                    logger.warning("Gemini %s returned ServerError (%s) — backing off & failing over", target_model, exc)
+                    if m_idx + 1 < len(models_to_try):
+                        time.sleep(min(2.0, 0.35 * (2 ** m_idx)) + random.uniform(0.0, 0.25))
                     break
                 except genai_errors.ClientError as exc:
                     last_exc = exc
                     status_code = getattr(exc, "code", None)
                     if status_code == 429 or status_code == 404:
                         logger.warning("Gemini %s unavailable (%s) — failing over", target_model, status_code)
+                        if status_code == 429 and m_idx + 1 < len(models_to_try):
+                            time.sleep(min(2.0, 0.4 * (2 ** m_idx)) + random.uniform(0.0, 0.25))
                         break
-                    # 400 schema rejection: retry once without response_schema on same model
                     if use_structured_schema:
                         logger.info("Gemini %s rejected structured schema — retrying plain JSON mode", target_model)
                         continue
                     break
-                except (TimeoutError, json.JSONDecodeError, ValueError, RuntimeError) as exc:
+                except (TimeoutError, httpx.HTTPError, json.JSONDecodeError, ValueError, RuntimeError) as exc:
                     last_exc = exc
-                    if use_structured_schema:
+                    if use_structured_schema and isinstance(exc, (json.JSONDecodeError, ValueError, RuntimeError)):
                         continue
                     break
 
@@ -388,8 +413,12 @@ async def run_commentary_api(
 
     def _call_sync() -> str:
         from google import genai
+        from google.genai import types
 
-        client = genai.Client(api_key=settings.gemini_api_key)
+        client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=types.HttpOptions(timeout=20_000),
+        )
 
         response = client.models.generate_content(
             model=model,
@@ -423,6 +452,9 @@ def get_manual_prompt(
     audio_spikes: list[AudioSpike],
     visual_spikes: list[VisualSpike],
     retention_vault_winners: list[dict],
+    source_type: str = "youtube",
+    content_preset: str = "auto",
+    user_context_hint: Optional[str] = None,
 ) -> str:
     """
     Build and return the full prompt for Manual Copy-Paste mode.
@@ -440,6 +472,9 @@ def get_manual_prompt(
         audio_spikes=audio_spikes,
         visual_spikes=visual_spikes,
         retention_vault_winners=retention_vault_winners,
+        source_type=source_type,
+        content_preset=content_preset,
+        user_context_hint=user_context_hint,
     )
 
 

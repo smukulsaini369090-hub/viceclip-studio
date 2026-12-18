@@ -425,13 +425,15 @@ def _rewrite_utterances_gemini_sync(
                     return parsed
                 raw_text = getattr(response, "text", None)
                 if isinstance(raw_text, str) and raw_text.strip():
-                    return _CaptionRewriteResponse.model_validate_json(raw_text)
+                    from app.core.gemini_brain import sanitise_gemini_json
+
+                    return _CaptionRewriteResponse.model_validate_json(sanitise_gemini_json(raw_text))
                 break
             except Exception as exc:
                 err_str = str(exc)
                 logger.warning("Caption rewrite failed on %s (try %d): %s", model_name, attempt + 1, err_str[:160])
                 if attempt + 1 < attempts and ("503" in err_str or "429" in err_str):
-                    time.sleep(0.8)
+                    time.sleep(0.5 * (2 ** attempt))
                     continue
                 break
 

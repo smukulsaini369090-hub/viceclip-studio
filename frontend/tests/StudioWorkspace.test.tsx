@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { StudioWorkspace } from "@/components/StudioWorkspace";
-import type { RenderSettings } from "@/types";
+import type { ContentPreset, LocalSelection, RenderSettings } from "@/types";
 
 const BASE_SETTINGS: RenderSettings = {
   autopilot_pro_edit: true,
@@ -28,17 +28,42 @@ const BASE_SETTINGS: RenderSettings = {
   commentary_voice: "en-US-GuyNeural",
 };
 
-function Harness({ onAnalyze = vi.fn() }: { onAnalyze?: () => void }) {
+function Harness({
+  onAnalyze = vi.fn(),
+  onAnalyzeLocal = vi.fn(),
+  localPickerAvailable = false,
+}: {
+  onAnalyze?: () => void;
+  onAnalyzeLocal?: () => void;
+  localPickerAvailable?: boolean;
+}) {
+  const [sourceTab, setSourceTab] = useState<"youtube" | "local">("youtube");
   const [url, setUrl] = useState("https://youtu.be/dQw4w9WgXcQ");
   const [settings, setSettings] = useState<RenderSettings>(BASE_SETTINGS);
+  const [localSelection, setLocalSelection] = useState<LocalSelection | null>(null);
+  const [audioTrackMode, setAudioTrackMode] = useState("auto_mix");
+  const [contentPreset, setContentPreset] = useState<ContentPreset>("auto");
+  const [userContextHint, setUserContextHint] = useState("");
 
   return (
     <StudioWorkspace
+      sourceTab={sourceTab}
+      setSourceTab={setSourceTab}
       url={url}
       setUrl={setUrl}
       settings={settings}
       setSettings={setSettings}
       onAnalyze={onAnalyze}
+      onAnalyzeLocal={onAnalyzeLocal}
+      localPickerAvailable={localPickerAvailable}
+      localSelection={localSelection}
+      setLocalSelection={setLocalSelection}
+      audioTrackMode={audioTrackMode}
+      setAudioTrackMode={setAudioTrackMode}
+      contentPreset={contentPreset}
+      setContentPreset={setContentPreset}
+      userContextHint={userContextHint}
+      setUserContextHint={setUserContextHint}
       isAnalyzing={false}
       manualPrompt={null}
       videoId={null}
@@ -83,5 +108,17 @@ describe("StudioWorkspace v2 controls", () => {
     expect(analyzeBtn).toHaveAttribute("type", "button");
     fireEvent.click(analyzeBtn);
     expect(onAnalyze).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches to Local Video (PC) tab and gates File Explorer picker by capability", () => {
+    const { unmount } = render(<Harness localPickerAvailable={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: /Local Video \(PC\)/i }));
+    expect(screen.queryByRole("button", { name: /Choose from File Explorer/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Browse video file/i })).toBeInTheDocument();
+    unmount();
+
+    render(<Harness localPickerAvailable={true} />);
+    fireEvent.click(screen.getByRole("tab", { name: /Local Video \(PC\)/i }));
+    expect(screen.getByRole("button", { name: /Choose from File Explorer/i })).toBeInTheDocument();
   });
 });

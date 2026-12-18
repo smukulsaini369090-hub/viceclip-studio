@@ -118,6 +118,22 @@ export const SmartCacheSidebar: React.FC<SmartCacheSidebarProps> = ({
                 }}
                 className="flex-1 text-left min-w-0"
               >
+                <div className="flex items-center gap-1.5 mb-1">
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border tracking-wide ${
+                      v.source_type === "local_file"
+                        ? "bg-tally-emerald/15 border-tally-emerald/50 text-tally-emerald"
+                        : "bg-studio-800 border-studio-600 text-studio-300"
+                    }`}
+                  >
+                    {v.source_type === "local_file" ? "LOCAL" : "YT"}
+                  </span>
+                  {v.source_type === "local_file" && v.local_storage_mode && (
+                    <span className="text-[10px] font-mono text-studio-500">
+                      {v.local_storage_mode === "reference" ? "Zero-Copy" : "Uploaded"}
+                    </span>
+                  )}
+                </div>
                 <h4 className="text-xs font-medium text-studio-200 line-clamp-2 group-hover:text-white transition-colors">
                   {v.title || v.video_id}
                 </h4>

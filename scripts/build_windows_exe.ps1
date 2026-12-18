@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Compiles prebuilt static WebUI (backend/webui/) if needed, then generates
-    ViceClipStudio.exe and ViceClip-Studio-Setup.exe into dist/ using built-in
+    Compiles prebuilt static WebUI (backend/webui/) if needed, then builds a single
+    unified ViceClipStudio.exe into dist/ (embedding ViceClipPayload.zip) using built-in
     Windows .NET Framework 4.x csc.exe.
 #>
 
@@ -69,38 +69,29 @@ $fwDir = @("C:\Windows\Microsoft.NET\Framework64\v4.0.30319", "C:\Windows\Micros
 if (-not $fwDir) { throw ".NET Framework 4.x csc.exe not found on this machine." }
 $csc = Join-Path $fwDir "csc.exe"
 
-# 4. Compile ViceClipStudio.exe (native desktop launcher + uninstaller)
+# 4. Compile unified ViceClipStudio.exe (embeds payload zip + 1-click consent setup + launcher + uninstaller)
 $LauncherExe = Join-Path $DistDir "ViceClipStudio.exe"
 $LauncherSrc = Join-Path $InstallerDir "ViceClipLauncher.cs"
-& $csc /nologo /target:winexe /platform:anycpu /optimize+ `
-    "/out:$LauncherExe" `
-    "/win32icon:$IconPath" `
-    /r:System.dll `
-    /r:System.Drawing.dll `
-    /r:System.Windows.Forms.dll `
-    "$LauncherSrc"
-if ($LASTEXITCODE -ne 0) { throw "csc compilation of ViceClipStudio.exe failed" }
-
-# 5. Compile ViceClip-Studio-Setup.exe (embeds payload zip + native launcher)
-$SetupExe = Join-Path $DistDir "ViceClip-Studio-Setup.exe"
-$SetupSrc = Join-Path $InstallerDir "ViceClipSetup.cs"
 $ZipDll = Join-Path $fwDir "System.IO.Compression.dll"
 $ZipFsDll = Join-Path $fwDir "System.IO.Compression.FileSystem.dll"
 & $csc /nologo /target:winexe /platform:anycpu /optimize+ `
-    "/out:$SetupExe" `
+    "/out:$LauncherExe" `
     "/win32icon:$IconPath" `
     "/resource:$ZipPath,ViceClipPayload.zip" `
-    "/resource:$LauncherExe,ViceClipLauncher.exe" `
     /r:System.dll `
     /r:System.Drawing.dll `
     /r:System.Windows.Forms.dll `
     "/r:$ZipDll" `
     "/r:$ZipFsDll" `
-    "$SetupSrc"
-if ($LASTEXITCODE -ne 0) { throw "csc compilation of ViceClip-Studio-Setup.exe failed" }
+    "$LauncherSrc"
+if ($LASTEXITCODE -ne 0) { throw "csc compilation of ViceClipStudio.exe failed" }
+
+# Remove legacy duplicate Setup EXE if present so dist/ contains only one .exe
+$LegacySetupExe = Join-Path $DistDir "ViceClip-Studio-Setup.exe"
+if (Test-Path $LegacySetupExe) {
+    Remove-Item -Force $LegacySetupExe
+}
 
 $launcherMb = [Math]::Round((Get-Item $LauncherExe).Length / 1MB, 2)
-$setupMb = [Math]::Round((Get-Item $SetupExe).Length / 1MB, 2)
-Write-Host "[OK] Built $LauncherExe ($launcherMb MB)" -ForegroundColor Green
-Write-Host "[OK] Built $SetupExe ($setupMb MB)" -ForegroundColor Green
+Write-Host "[OK] Built unified single EXE: $LauncherExe ($launcherMb MB)" -ForegroundColor Green
 exit 0

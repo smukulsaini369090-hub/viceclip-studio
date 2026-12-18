@@ -178,6 +178,35 @@ def _format_retention_vault(winners: list[dict]) -> str:
     return "\n".join(lines)
 
 
+_PRESET_GUIDANCE: dict[str, tuple[str, str, str]] = {
+    "auto": (
+        "viral short-form content",
+        "high-energy moments, unexpected twists, strong hooks, and fast payoffs",
+        "#Shorts #Viral #MustWatch",
+    ),
+    "gaming": (
+        "high-retention gaming highlights",
+        "clutches, insane kills, funny/rage reactions, high-energy voice peaks, fast visual action, and rapid payoffs",
+        "#Gaming #Shorts #Clutch #Highlights",
+    ),
+    "podcast": (
+        "podcast & interview clips",
+        "hot takes, bold controversial claims, emotional stories, memorable punchlines, and debate-worthy soundbites",
+        "#Podcast #Shorts #Clips #Viral",
+    ),
+    "vlog": (
+        "vlog & storytelling moments",
+        "surprising reveals, authentic reactions, funny mishaps, scenic highlights, and tight mini-stories",
+        "#Vlog #Shorts #Storytime #Daily",
+    ),
+    "tutorial": (
+        "tutorial & explainer Shorts",
+        "actionable tips, quick aha moments, myth-busting reveals, before/after results, and concise how-to takeaways",
+        "#Tutorial #Shorts #Tips #Learn",
+    ),
+}
+
+
 def build_viral_brain_prompt(
     *,
     video_title: str,
@@ -190,65 +219,111 @@ def build_viral_brain_prompt(
     visual_spikes: list[VisualSpike],
     retention_vault_winners: list[dict],
     video_type_hint: str = "auto",
+    source_type: str = "youtube",
+    content_preset: str = "auto",
+    user_context_hint: str | None = None,
 ) -> str:
     """
     Build the complete Gemini Viral Brain prompt.
 
-    This prompt is used identically for:
-      1. **API mode** — sent directly to the Gemini SDK.
-      2. **Manual Copy-Paste Web mode** — displayed for the user to copy
-         and paste into ``gemini.google.com``.
-
-    Returns
-    -------
-    str
-        The full prompt text with all context and the JSON schema.
+    Supports both YouTube videos and local PC files cleanly without injecting
+    placeholder "None" sections when YouTube-only signals are absent.
     """
     duration_min = video_duration_sec / 60
+    is_local = source_type == "local_file"
+    preset_key = (content_preset or "auto").strip().lower()
+    if preset_key not in _PRESET_GUIDANCE:
+        preset_key = "auto"
+    specialty_label, preset_focus, preset_tags = _PRESET_GUIDANCE[preset_key]
 
     transcript_text = _format_transcript_blocks(transcript_segments)
     heatmap_text = _format_heatmap(heatmap)
-    comments_text = _format_comments(comments)
     audio_text = _format_audio_spikes(audio_spikes)
     visual_text = _format_visual_spikes(visual_spikes)
     vault_text = _format_retention_vault(retention_vault_winners)
-    lore_text = build_lore_context()
+
+    if is_local:
+        role_line = (
+            f"You are VICECLIP VIRAL BRAIN — an elite AI YouTube Shorts clip selector "
+            f"specialised in {specialty_label}. Select the 5-8 most viral-worthy short clips "
+            f"(15-58 seconds each) from this local video file and return strict JSON."
+        )
+        heatmap_header = 'LOCAL EXCITEMENT CURVE (audio energy & visual motion peaks)'
+        comments_section = ""
+        include_lore = preset_key == "gaming" and ("gta" in (video_title or "").lower() or "vice" in (video_title or "").lower())
+        tag_instruction = f"targeted hashtags (e.g. {preset_tags})"
+        banner_example = (
+            '"WAIT FOR WHAT HAPPENS NEXT" vs "YOU WON\'T BELIEVE THIS MOMENT"'
+            if preset_key != "gaming"
+            else '"1 HP CLUTCH?! NO WAY" vs "HOW DID HE SURVIVE THAT?!"'
+        )
+        prioritize_extra = f"- Moments matching the '{preset_key}' focus: {preset_focus}\n"
+        if not heatmap:
+            heatmap_text = "(No excitement peaks computed)"
+    else:
+        role_line = (
+            "You are VICECLIP VIRAL BRAIN — the world's #1 AI YouTube Shorts clip selector "
+            "specialised in GTA 6 content. Your job is to identify the 6-8 most viral-worthy "
+            "short clips (15-58 seconds each) from the video below and return them as strict JSON."
+        )
+        heatmap_header = 'YOUTUBE "MOST REPLAYED" HEATMAP PEAKS'
+        comments_text = _format_comments(comments)
+        comments_section = f"""
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+TOP FAN COMMENTS WITH TIMESTAMPS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+{comments_text}
+"""
+        include_lore = True
+        tag_instruction = "targeted GTA 6 hashtags"
+        banner_example = '"ROCKSTAR DIDN\'T WANT YOU TO SEE THIS" vs "LOOK WHAT I FOUND IN GTA 6"'
+        prioritize_extra = (
+            "- Fan-comment-flagged moments (the community already validated these)\n"
+            "- GTA 6 lore-relevant reveals, Easter eggs, or callback moments\n"
+        )
+
+    lore_section = ""
+    if include_lore:
+        lore_section = f"""
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GTA 6 LORE & EASTER-EGG DICTIONARY
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+{build_lore_context()}
+"""
+
+    hint_line = ""
+    if user_context_hint and user_context_hint.strip():
+        hint_line = f"User Focus Hint: {user_context_hint.strip()}\n"
+        prioritize_extra += f"- Explicitly prioritize the user's focus hint: {user_context_hint.strip()}\n"
 
     prompt = f"""\
-You are VICECLIP VIRAL BRAIN — the world's #1 AI YouTube Shorts clip selector \
-specialised in GTA 6 content. Your job is to identify the 6-8 most viral-worthy \
-short clips (15-58 seconds each) from the video below and return them as strict JSON.
+{role_line}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 VIDEO METADATA
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Title: {video_title}
-Channel: {video_channel}
+Source: {"Local Video File" if is_local else video_channel}
 Duration: {duration_min:.1f} minutes ({video_duration_sec:.0f} seconds)
-Type hint: {video_type_hint}
-
+Content preset: {preset_key if is_local else video_type_hint}
+{hint_line}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 TRANSCRIPT (timed blocks)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 {transcript_text}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-YOUTUBE "MOST REPLAYED" HEATMAP PEAKS
+{heatmap_header}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 {heatmap_text}
-
+{comments_section}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-TOP FAN COMMENTS WITH TIMESTAMPS
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-{comments_text}
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-AUDIO EXCITEMENT SPIKES (dB peaks — gunshots, explosions, screams)
+AUDIO EXCITEMENT SPIKES (dB peaks — gunshots, explosions, screams, laughter)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 {audio_text}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-VISUAL VELOCITY SPIKES (silent high-action / physics moments)
+VISUAL VELOCITY SPIKES (silent high-action / physics / scene-change moments)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 {visual_text}
 
@@ -256,17 +331,12 @@ VISUAL VELOCITY SPIKES (silent high-action / physics moments)
 SELF-LEARNING RETENTION VAULT (Top-5 past winners)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 {vault_text}
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-GTA 6 LORE & EASTER-EGG DICTIONARY
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-{lore_text}
-
+{lore_section}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 YOUR TASK
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Analyse ALL the data above and select **6 to 8 clip candidates** ranked by \
+Analyse ALL the data above and select **5 to 8 clip candidates** ranked by \
 overall viral potential. For each clip:
 
 1. **Clip boundaries** (start_sec, end_sec): 15-58 seconds. Engineer the \
@@ -274,33 +344,25 @@ overall viral potential. For each clip:
    seamlessly into the opening hook so viewers re-watch involuntarily.
 
 2. **4-Vector Virality Scorecard** (each 0-100):
-   - `three_second_visual_hook`: How strong is the opening 3 seconds? \
-     (Explosion? Shocking visual? Controversial text? Unexpected moment?)
-   - `replay_loop_factor`: Does the ending loop into the beginning? \
-     (10/10 = seamless infinite loop)
-   - `debate_comment_bait_potential`: Will this spark comments / debate / saves? \
-     (Hot takes? Controversial claim? "Am I the only one who noticed…?")
-   - `payoff_speed`: How quickly does the clip deliver its payoff? \
-     (Shorter = higher score. Avoid slow builds for Shorts.)
+   - `three_second_visual_hook`: How strong is the opening 3 seconds?
+   - `replay_loop_factor`: Does the ending loop into the beginning?
+   - `debate_comment_bait_potential`: Will this spark comments / debate / saves?
+   - `payoff_speed`: How quickly does the clip deliver its payoff?
 
 3. **Top Banner Texts** (A/B variants): Two different punchy 3-second \
    curiosity banners (max 40 chars each) that make viewers stop scrolling. \
-   Use ALL CAPS where effective. Variant A and B should test different \
-   angles (e.g., "ROCKSTAR DIDN'T WANT YOU TO SEE THIS" vs "LOOK WHAT I FOUND IN GTA 6").
+   Test different angles (e.g., {banner_example}).
 
-4. **Easter Egg Detection**: If the clip contains a hidden detail, \
-   background Easter egg, or subtle reference that most viewers would miss, \
-   set `needs_easter_egg_zoom` to true and describe it.
+4. **Easter Egg / Detail Zoom**: If the clip contains a subtle visual detail \
+   or background moment worth zooming into, set `needs_easter_egg_zoom` to true \
+   and describe it.
 
-5. **Upload Kit**: 3 viral title options (with emoji), targeted GTA 6 \
-   hashtags, a debate-sparking pinned comment, and the best timestamp \
-   for the Shorts cover thumbnail.
+5. **Upload Kit**: 3 viral title options (with emoji), {tag_instruction}, \
+   a debate-sparking pinned comment, and the best timestamp for the Shorts cover thumbnail.
 
 PRIORITISE:
-- Moments where heatmap peaks + audio spikes + visual spikes converge
-- Fan-comment-flagged moments (the community already validated these)
-- GTA 6 lore-relevant reveals, Easter eggs, or callback moments
-- Use Retention Vault winning patterns if available
+- Moments where excitement peaks + audio spikes + visual spikes converge
+{prioritize_extra}- Use Retention Vault winning patterns if available
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 STRICT OUTPUT FORMAT

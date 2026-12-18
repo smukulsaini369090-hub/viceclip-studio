@@ -69,24 +69,38 @@ def detect_silence_sync(
     ]
 
     res = _run_cmd(cmd)
-    stderr = res.stderr
+    if res.returncode != 0:
+        logger.warning("FFmpeg silencedetect exited %d on %s — skipping dead-air cuts", res.returncode, Path(audio_path).name)
+        return []
+    stderr = res.stderr or ""
 
+    num_pat = r"([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)"
     silence_starts: list[float] = []
     intervals: list[SilenceInterval] = []
 
     for line in stderr.splitlines():
-        # Match: [silencedetect @ ...] silence_start: 12.345
-        m_start = re.search(r"silence_start:\s*([0-9.]+)", line)
+        m_start = re.search(rf"silence_start:\s*{num_pat}", line)
         if m_start:
-            silence_starts.append(float(m_start.group(1)))
+            silence_starts.append(max(0.0, float(m_start.group(1))))
 
-        # Match: [silencedetect @ ...] silence_end: 14.567 | silence_duration: 2.222
-        m_end = re.search(r"silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)", line)
+        m_end = re.search(rf"silence_end:\s*{num_pat}\s*\|\s*silence_duration:\s*{num_pat}", line)
         if m_end:
-            end_t = float(m_end.group(1))
-            dur_t = float(m_end.group(2))
-            start_t = end_t - dur_t if not silence_starts else silence_starts.pop(0)
-            intervals.append(SilenceInterval(start=start_t, end=end_t, duration=dur_t))
+            end_t = max(0.0, float(m_end.group(1)))
+            dur_t = max(0.0, float(m_end.group(2)))
+            start_t = max(0.0, end_t - dur_t) if not silence_starts else silence_starts.pop(0)
+            if end_t > start_t:
+                intervals.append(SilenceInterval(start=start_t, end=end_t, duration=round(end_t - start_t, 4)))
+
+    # Flush trailing unclosed EOF silence if FFmpeg didn't emit silence_end
+    if silence_starts:
+        m_dur = re.search(r"time=([0-9]+):([0-9]+):([0-9.]+)", stderr)
+        eof_t: Optional[float] = None
+        if m_dur:
+            eof_t = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+        if eof_t is not None:
+            for open_start in silence_starts:
+                if eof_t - open_start >= min_silence_duration:
+                    intervals.append(SilenceInterval(start=open_start, end=eof_t, duration=round(eof_t - open_start, 4)))
 
     logger.info("Detected %d dead-air silence intervals (>%.2fs) in %s", len(intervals), min_silence_duration, Path(audio_path).name)
     return intervals
@@ -136,42 +150,65 @@ def remap_segments_to_keep_intervals(
     crossfade_sec: float = 0.0,
 ) -> list[TranscriptSegment]:
     """
-    Remaps pre-cut relative transcript timestamps (0.0 at clip start = clip_offset_sec)
-    to match stitched dead-air-removed output timing (including optional acrossfade overlap).
+    Remaps pre-cut relative transcript timestamps strictly ONCE onto the stitched
+    dead-air-removed timeline (half-open containment / single nearest interval,
+    monotonic non-overlapping ordering).
     """
     if not segments or not keep_intervals:
         return segments
 
-    remapped: list[TranscriptSegment] = []
+    # Precompute relative keep windows & output cursors
+    windows: list[tuple[float, float, float, float]] = []
     out_cursor = 0.0
     last_idx = len(keep_intervals) - 1
-
     for idx, k in enumerate(keep_intervals):
-        rel_k_start = k.start - clip_offset_sec
-        rel_k_end = k.end - clip_offset_sec
-        k_dur = max(0.0, rel_k_end - rel_k_start)
+        rel_s = k.start - clip_offset_sec
+        rel_e = k.end - clip_offset_sec
+        k_dur = max(0.0, rel_e - rel_s)
         if k_dur <= 0.0:
             continue
+        windows.append((rel_s, rel_e, k_dur, out_cursor))
+        out_cursor += max(0.0, k_dur - (crossfade_sec if idx < last_idx else 0.0))
 
-        for seg in segments:
-            mid = (seg.start + seg.end) * 0.5
-            if (rel_k_start - 0.05) <= mid <= (rel_k_end + 0.05):
-                local_start = max(0.0, seg.start - rel_k_start)
-                local_end = min(k_dur, max(local_start + 0.04, seg.end - rel_k_start))
-                remapped.append(
-                    TranscriptSegment(
-                        text=seg.text,
-                        start=round(out_cursor + local_start, 3),
-                        end=round(out_cursor + local_end, 3),
-                        confidence=seg.confidence,
-                        is_power=seg.is_power,
-                    )
-                )
+    if not windows:
+        return []
 
-        advance = max(0.0, k_dur - (crossfade_sec if idx < last_idx else 0.0))
-        out_cursor += advance
+    remapped: list[TranscriptSegment] = []
+    for seg in segments:
+        mid = (seg.start + seg.end) * 0.5
+        best_win = None
+        for win in windows:
+            if win[0] <= mid < win[1]:
+                best_win = win
+                break
+        if best_win is None:
+            # Map edge-adjacent words only if within 0.08s of a keep edge (never duplicate)
+            nearest = min(windows, key=lambda w: min(abs(mid - w[0]), abs(mid - w[1])))
+            edge_dist = min(abs(mid - nearest[0]), abs(mid - nearest[1]))
+            if edge_dist <= 0.08:
+                best_win = nearest
+        if best_win is None:
+            continue
 
-    return remapped or segments
+        rel_s, _, k_dur, cursor = best_win
+        local_start = max(0.0, min(k_dur - 0.04, seg.start - rel_s)) if k_dur > 0.04 else 0.0
+        local_end = min(k_dur, max(local_start + 0.04, seg.end - rel_s))
+        out_s = round(cursor + local_start, 3)
+        out_e = round(cursor + local_end, 3)
+        if out_e <= out_s:
+            out_e = round(out_s + 0.04, 3)
+        remapped.append(
+            TranscriptSegment(
+                text=seg.text,
+                start=out_s,
+                end=out_e,
+                confidence=seg.confidence,
+                is_power=seg.is_power,
+            )
+        )
+
+    remapped.sort(key=lambda s: (s.start, s.end))
+    return remapped
 
 
 def remap_timestamps_to_keep_intervals(
@@ -180,25 +217,41 @@ def remap_timestamps_to_keep_intervals(
     clip_offset_sec: float = 0.0,
     crossfade_sec: float = 0.020,
 ) -> list[float]:
-    """Map clip-relative event timestamps (e.g., audio/visual spikes) onto cut timeline."""
+    """Map clip-relative event timestamps strictly once onto the cut timeline."""
     if not timestamps or not keep_intervals:
         return timestamps
 
-    mapped: list[float] = []
+    windows: list[tuple[float, float, float, float]] = []
     out_cursor = 0.0
     last_idx = len(keep_intervals) - 1
-
     for idx, k in enumerate(keep_intervals):
-        rel_k_start = k.start - clip_offset_sec
-        rel_k_end = k.end - clip_offset_sec
-        k_dur = max(0.0, rel_k_end - rel_k_start)
+        rel_s = k.start - clip_offset_sec
+        rel_e = k.end - clip_offset_sec
+        k_dur = max(0.0, rel_e - rel_s)
         if k_dur <= 0.0:
             continue
-        for t in timestamps:
-            if (rel_k_start - 0.25) <= t <= (rel_k_end + 0.25):
-                local_t = max(0.0, min(k_dur, t - rel_k_start))
-                mapped.append(round(out_cursor + local_t, 2))
+        windows.append((rel_s, rel_e, k_dur, out_cursor))
         out_cursor += max(0.0, k_dur - (crossfade_sec if idx < last_idx else 0.0))
+
+    if not windows:
+        return []
+
+    mapped: list[float] = []
+    for t in timestamps:
+        best_win = None
+        for win in windows:
+            if win[0] <= t < win[1]:
+                best_win = win
+                break
+        if best_win is None:
+            nearest = min(windows, key=lambda w: min(abs(t - w[0]), abs(t - w[1])))
+            if min(abs(t - nearest[0]), abs(t - nearest[1])) <= 0.15:
+                best_win = nearest
+        if best_win is None:
+            continue
+        rel_s, _, k_dur, cursor = best_win
+        local_t = max(0.0, min(k_dur, t - rel_s))
+        mapped.append(round(cursor + local_t, 2))
 
     return sorted(set(mapped))
 

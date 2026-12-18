@@ -31,8 +31,12 @@ def generate_heuristic_clips(
     visual_spikes: list[VisualSpike],
     heatmap: list[HeatmapPoint],
     target_count: int = 5,
+    source_type: str = "youtube",
+    content_preset: str = "auto",
 ) -> list[ClipCandidate]:
-    """Generates 4-6 candidate clips based on signal convergence and sentence boundaries."""
+    """Generates candidate clips based on signal convergence and sentence boundaries."""
+    is_local = source_type == "local_file"
+    preset = (content_preset or "auto").strip().lower()
     # Boost candidate scores when multiple independent signals converge within ±5.0s
     raw_entries: list[tuple[float, float, str, str]] = []
     for a in audio_spikes:
@@ -61,10 +65,12 @@ def generate_heuristic_clips(
     # Sort candidates by score descending
     candidates_scores.sort(key=lambda x: x[1], reverse=True)
 
-    # Cluster peaks to avoid overlapping clips within 25 seconds
+    # Cluster peaks to avoid overlapping clips within 25 seconds (proportional margins for short videos)
+    edge_hi = min(15.0, duration_sec * 0.25)
+    edge_lo = min(2.0, duration_sec * 0.10)
     selected_centers: list[tuple[float, float, str]] = []
     for t, score, desc in candidates_scores:
-        if t < 2.0 or t > (duration_sec - 15.0):
+        if t < edge_lo or t > max(edge_lo, duration_sec - edge_hi):
             continue
         too_close = any(abs(t - c[0]) < 22.0 for c in selected_centers)
         if not too_close:
@@ -72,7 +78,7 @@ def generate_heuristic_clips(
             if len(selected_centers) >= target_count:
                 break
 
-    # If not enough spikes, distribute evenly across the video
+    # If not enough spikes (or very short video), distribute evenly across duration
     if len(selected_centers) < 3 and duration_sec >= 45:
         step = max(30.0, duration_sec / (target_count + 1))
         t = step
@@ -80,6 +86,8 @@ def generate_heuristic_clips(
             if not any(abs(t - c[0]) < 20.0 for c in selected_centers):
                 selected_centers.append((t, 85.0, "Key Moment"))
             t += step
+    elif not selected_centers and duration_sec > 0:
+        selected_centers.append((min(duration_sec * 0.5, max(0.0, duration_sec - 1.0)), 80.0, "Highlight"))
 
     selected_centers.sort(key=lambda x: x[0])
 
@@ -114,12 +122,21 @@ def generate_heuristic_clips(
                 title_text = " ".join(clip_words[:7]).strip().rstrip(".,!?")
 
         if not title_text:
-            title_text = f"GTA 6: {video_title[:35]}" if video_title else f"GTA 6 Viral Moment #{idx+1}"
+            if is_local:
+                title_text = f"{video_title[:42]}" if video_title else f"Highlight Moment #{idx+1}"
+            else:
+                title_text = f"GTA 6: {video_title[:35]}" if video_title else f"GTA 6 Viral Moment #{idx+1}"
 
-        # Clean duration
+        # Clean duration (supports short synthetic/local clips cleanly)
         clip_dur = round(actual_end - actual_start, 1)
-        if clip_dur < 12.0:
+        if clip_dur < 12.0 and duration_sec >= 12.0:
             actual_end = min(duration_sec, actual_start + 25.0)
+        if actual_end <= actual_start:
+            actual_start = 0.0
+            actual_end = min(duration_sec, 25.0) if duration_sec > 0 else 1.0
+        actual_end = min(duration_sec, actual_end) if duration_sec > 0 else actual_end
+        if actual_end <= actual_start:
+            actual_end = actual_start + 0.5
 
         card = ViralityScorecard(
             three_second_visual_hook=min(100.0, round(score * 1.02, 1)),
@@ -128,6 +145,31 @@ def generate_heuristic_clips(
             payoff_speed=min(100.0, round(score * 1.01, 1)),
         )
 
+        if is_local:
+            banner_a = "WAIT FOR THIS CLUTCH!" if preset == "gaming" else "WAIT FOR THIS MOMENT!"
+            banner_b = "HOW DID THAT HAPPEN?!" if preset == "gaming" else "YOU HAVE TO SEE THIS!"
+            tags_by_preset = {
+                "gaming": ["#Gaming", "#Shorts", "#Clutch", "#Highlights"],
+                "podcast": ["#Podcast", "#Shorts", "#Clips", "#Viral"],
+                "vlog": ["#Vlog", "#Shorts", "#Storytime", "#Moments"],
+                "tutorial": ["#Tutorial", "#Shorts", "#Tips", "#HowTo"],
+            }
+            hashtags = tags_by_preset.get(preset, ["#Shorts", "#Viral", "#MustWatch", "#Highlight"])
+            titles = [
+                f"{title_text} {hashtags[0]}",
+                "Wait Until You See This Moment!",
+                f"{video_title[:35] or 'Best Highlight'} — Unbelievable!",
+            ]
+        else:
+            banner_a = "WAIT FOR THIS IN GTA 6!"
+            banner_b = "IS THIS REALLY GTA 6?!"
+            hashtags = ["#GTA6", "#Shorts", "#Gaming", "#GrandTheftAuto6"]
+            titles = [
+                f"{title_text} #GTA6",
+                "You Won't Believe This in GTA 6!",
+                "Rockstar Didn't Want You To Notice This",
+            ]
+
         clips.append(
             ClipCandidate(
                 clip_id=clip_id,
@@ -135,19 +177,15 @@ def generate_heuristic_clips(
                 start_sec=round(actual_start, 1),
                 end_sec=round(actual_end, 1),
                 virality=card,
-                top_banner_text_a="WAIT FOR THIS IN GTA 6!",
-                top_banner_text_b="IS THIS REALLY GTA 6?!",
+                top_banner_text_a=banner_a,
+                top_banner_text_b=banner_b,
                 needs_easter_egg_zoom=False,
                 easter_egg_description="",
                 upload_kit=UploadKit(
-                    titles=[
-                        f"{title_text} #GTA6",
-                        "You Won't Believe This in GTA 6!",
-                        "Rockstar Didn't Want You To Notice This",
-                    ],
-                    hashtags=["#GTA6", "#Shorts", "#Gaming", "#GrandTheftAuto6"],
+                    titles=titles,
+                    hashtags=hashtags,
                     pinned_comment="What did you think of this moment? Drop your thoughts below!",
-                    best_cover_timestamp_sec=round(actual_start + 1.5, 1),
+                    best_cover_timestamp_sec=round(max(0.1, min(max(0.2, (actual_end - actual_start) - 0.3), 1.5)), 1),
                 ),
             )
         )

@@ -186,6 +186,12 @@ export const OverviewLanding: React.FC<OverviewLandingProps> = ({
           </button>
         </div>
 
+        {errorMessage && !showWorkerForm && (
+          <p role="alert" className="text-xs font-mono text-tally-red pt-1">
+            {errorMessage}
+          </p>
+        )}
+
         {showWorkerForm && (
           <div className="bg-studio-950 border border-studio-700 rounded-xl p-4 space-y-3">
             <div className="flex items-center gap-2 text-xs font-mono text-tally-amber">
@@ -239,7 +245,7 @@ export const OverviewLanding: React.FC<OverviewLandingProps> = ({
             </span>
           </div>
           <h3 className="text-lg font-semibold text-studio-100">
-            ViceClip-Studio-Setup.exe
+            ViceClipStudio.exe
           </h3>
           <p className="text-xs text-studio-300 leading-relaxed">
             Installs cleanly into <code className="text-studio-100">%LocalAppData%\ViceClip-Studio</code> (no admin password needed), bundles prebuilt single-port Studio UI, installs Python 3.12 + FFmpeg + CUDA/CPU PyTorch, and creates Desktop &amp; Start Menu shortcuts.

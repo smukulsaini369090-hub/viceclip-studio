@@ -61,19 +61,22 @@ def _analyse_audio_sync(
     try:
         y, actual_sr = librosa.load(src, sr=sr, mono=True)
     except Exception:
-        # Fallback to ffmpeg extraction if format needs decoders
-        tmp_wav = str(Path(src).with_suffix(".tmp.wav"))
+        # Fallback to FFmpeg extraction inside confined cache_dir (never beside user source!)
+        import secrets
+        from app.config import get_settings
+        from app.core.proc_utils import run_subprocess_safe, safe_unlink_retry
+
+        cfg = get_settings()
+        tmp_dir = Path(cfg.cache_dir).resolve() / "_local_staging"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_wav = str(tmp_dir / f"sig_{secrets.token_hex(6)}.wav")
         ff = _get_ffmpeg_cmd()
         cmd = [ff, "-y", "-loglevel", "error", "-i", src, "-ar", str(sr), "-ac", "1", tmp_wav]
-        subprocess.run(cmd, check=True, creationflags=_WIN_CREATE_NO_WINDOW)
+        run_subprocess_safe(cmd, timeout=90, check=True)
         try:
             y, actual_sr = librosa.load(tmp_wav, sr=sr, mono=True)
         finally:
-            if os.path.isfile(tmp_wav):
-                try:
-                    os.remove(tmp_wav)
-                except OSError:
-                    pass
+            safe_unlink_retry(tmp_wav)
 
     if y.size == 0:
         return []
@@ -151,8 +154,9 @@ def _analyse_visual_sync(
 
     diffs: list[tuple[float, float]] = []
 
-    # Method A: Fast FFmpeg Rawvideo Pipe (1-2 seconds for whole video)
-    proc: Optional[subprocess.Popen[bytes]] = None
+    # Method A: Fast FFmpeg Rawvideo Pipe via run_subprocess_safe (safe tree kill + UTF-8)
+    from app.core.proc_utils import run_subprocess_safe
+
     try:
         cmd = [
             ff, "-y", "-loglevel", "error",
@@ -160,13 +164,8 @@ def _analyse_visual_sync(
             "-vf", f"fps={sample_fps:.1f},scale=160:90",
             "-f", "rawvideo", "-pix_fmt", "gray", "-",
         ]
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            creationflags=_WIN_CREATE_NO_WINDOW,
-        )
-        raw_bytes, _ = proc.communicate(timeout=25)
+        res = run_subprocess_safe(cmd, timeout=30, check=True, text=False)
+        raw_bytes = res.stdout or b""
 
         w, h = 160, 90
         frame_size = w * h
@@ -184,41 +183,46 @@ def _analyse_visual_sync(
             prev_frame = arr
 
     except Exception as exc:
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=3)
-            except Exception:
-                pass
-        logger.warning("FFmpeg fast visual sampling failed: %s. Using OpenCV fallback.", exc)
+        logger.warning("FFmpeg fast visual sampling failed: %s. Using bounded OpenCV fallback.", exc)
         diffs.clear()
 
-        # Method B: OpenCV Fallback with large step
-        cap = cv2.VideoCapture(src)
-        if cap.isOpened():
-            native_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            total_f = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-            step = max(1, int(round(native_fps / sample_fps)))
+        # Method B: Bounded OpenCV Fallback (safe handle release, guards bogus FPS/MKV frame counts)
+        import math
+        import time
 
-            prev = None
-            f_idx = 0
-            while True:
-                ret, frame = cap.read()
-                if not ret or f_idx > total_f:
-                    break
-                if f_idx % step == 0:
-                    small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
-                    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
-                    if prev is not None:
-                        diffs.append((f_idx / native_fps, float(np.mean(np.abs(gray - prev)))))
-                    prev = gray
-                f_idx += 1
+        deadline = time.monotonic() + 20.0
+        cap = cv2.VideoCapture(src)
+        try:
+            if cap.isOpened():
+                native_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+                if not math.isfinite(native_fps) or native_fps <= 0.1 or native_fps > 240.0:
+                    native_fps = 30.0
+                total_f = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                step = max(1, int(round(native_fps / sample_fps)))
+                max_frames = total_f if total_f > 0 else int(native_fps * 300)
+
+                prev = None
+                f_idx = 0
+                while f_idx <= max_frames and time.monotonic() < deadline:
+                    ret, frame = cap.read()
+                    if not ret or frame is None:
+                        break
+                    if f_idx % step == 0:
+                        small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
+                        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                        if prev is not None:
+                            diffs.append((f_idx / native_fps, float(np.mean(np.abs(gray - prev)))))
+                        prev = gray
+                    f_idx += 1
+        finally:
             cap.release()
 
     if not diffs:
         return []
 
     vals = np.array([d[1] for d in diffs], dtype=np.float32)
+    if float(np.max(vals)) < 1.0:
+        return []
     mean_v = float(np.mean(vals))
     std_v = float(np.std(vals))
     threshold = mean_v + (1.2 * std_v)

@@ -15,7 +15,7 @@ import json
 import re
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SAFE_VOICE_RE = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
@@ -208,7 +208,7 @@ class RenderSettings(BaseModel):
     enable_retention_bar: bool = Field(default=True, description="Dynamic top retention progress bar")
     enable_loop_bridge: bool = Field(default=True, description="Seamless loop-bridge end crossfade")
     enable_music_bed: bool = Field(default=False, description="Sidechain-ducked background synthwave music bed")
-    caption_theme: str = Field(
+    caption_theme: Literal["vice_city_neon", "rockstar_bold", "clean_minimal"] = Field(
         default="vice_city_neon",
         description="vice_city_neon | rockstar_bold | clean_minimal",
     )
@@ -272,7 +272,10 @@ class ManualGeminiInput(BaseModel):
     json_text: str = Field(min_length=2, max_length=500_000, description="Raw JSON pasted from gemini.google.com")
 
     def parse_clips(self) -> ViralBrainResponse:
-        raw = json.loads(self.json_text)
+        def _reject_non_finite(val: str) -> None:
+            raise ValueError(f"Invalid non-finite JSON constant: {val}")
+
+        raw = json.loads(self.json_text, parse_constant=_reject_non_finite)
         return ViralBrainResponse.model_validate(raw)
 
 
@@ -288,14 +291,11 @@ class TrimAdjustment(BaseModel):
     def _validate_trim_clip_id(cls, v: str) -> str:
         return validate_safe_id(v, "clip_id")
 
-    @field_validator("end_sec")
-    @classmethod
-    def _trim_end_after_start(cls, v: float, info: object) -> float:
-        data = getattr(info, "data", {})
-        start = data.get("start_sec", 0)
-        if v <= start:
-            raise ValueError(f"end_sec ({v}) must be > start_sec ({start})")
-        return v
+    @model_validator(mode="after")
+    def _validate_trim_bounds(self) -> "TrimAdjustment":
+        if self.end_sec <= self.start_sec:
+            raise ValueError(f"end_sec ({self.end_sec}) must be > start_sec ({self.start_sec})")
+        return self
 
 
 class CropOverride(BaseModel):
@@ -311,6 +311,12 @@ class CropOverride(BaseModel):
     @classmethod
     def _validate_crop_clip_id(cls, v: str) -> str:
         return validate_safe_id(v, "clip_id")
+
+    @model_validator(mode="after")
+    def _validate_crop_fits(self) -> "CropOverride":
+        if self.x + self.w > 1.001 or self.y + self.h > 1.001:
+            raise ValueError("CropOverride box exceeds normalized frame bounds (x+w <= 1, y+h <= 1)")
+        return self
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -391,6 +397,84 @@ class SystemStatus(BaseModel):
     workspace_dir: str = ""
     worker_mode: str = "local"
     auth_required: bool = False
+    local_picker_available: bool = False
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# LOCAL VIDEO INGEST MODELS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+ContentPresetLiteral = Literal["auto", "gaming", "podcast", "vlog", "tutorial"]
+
+
+class LocalAudioTrack(BaseModel):
+    """Metadata describing one audio stream inside a local video file."""
+
+    index: int = Field(ge=0, description="Zero-based audio stream index (for FFmpeg 0:a:<index>)")
+    stream_index: int = Field(ge=0, description="Container-wide stream index")
+    codec: str = Field(default="unknown")
+    channels: int = Field(default=2, ge=0)
+    language: str = Field(default="")
+    title: str = Field(default="")
+
+
+class LocalMediaMetadata(BaseModel):
+    """Normalized FFprobe inspection summary for a local video file."""
+
+    duration_sec: float = Field(ge=0)
+    width: int = Field(ge=1)
+    height: int = Field(ge=1)
+    fps: float = Field(gt=0)
+    r_frame_rate: str = Field(default="30/1")
+    avg_frame_rate: str = Field(default="30/1")
+    video_codec: str = Field(default="unknown")
+    file_size_bytes: int = Field(ge=0)
+    rotation: int = Field(default=0)
+    is_vfr: bool = Field(default=False)
+    pix_fmt: str = Field(default="yuv420p")
+    color_transfer: str = Field(default="")
+    color_primaries: str = Field(default="")
+    color_space: str = Field(default="")
+    is_hdr: bool = Field(default=False)
+    sample_aspect_ratio: str = Field(default="1:1")
+    coded_width: int = Field(default=0, ge=0)
+    coded_height: int = Field(default=0, ge=0)
+    audio_tracks: list[LocalAudioTrack] = Field(default_factory=list)
+
+
+class LocalCapabilitiesResponse(BaseModel):
+    """Capabilities response for local video ingest UI gating."""
+
+    local_picker_available: bool = False
+    worker_mode: str = "local"
+    max_upload_mb: int = 20480
+    supported_extensions: list[str] = Field(default_factory=list)
+
+
+class LocalUploadInitRequest(BaseModel):
+    """Initialize a chunked resumable upload session."""
+
+    filename: str = Field(min_length=1, max_length=255)
+    file_size_bytes: int = Field(gt=0, le=20 * 1024 * 1024 * 1024)
+    content_type: Optional[str] = Field(default=None, max_length=128)
+
+
+class LocalAnalyzeRequest(BaseModel):
+    """Start Pass 1/2 analysis for a previously picked or uploaded local video."""
+
+    selection_token: str = Field(min_length=8, max_length=128)
+    audio_track_mode: str = Field(default="auto_mix", max_length=16)
+    content_preset: ContentPresetLiteral = Field(default="auto")
+    user_context_hint: Optional[str] = Field(default=None, max_length=500)
+    settings: Optional[RenderSettings] = None
+
+    @field_validator("audio_track_mode")
+    @classmethod
+    def _validate_audio_track_mode(cls, v: str) -> str:
+        cleaned = (v or "auto_mix").strip().lower()
+        if cleaned == "auto_mix" or (cleaned.isdigit() and 0 <= int(cleaned) <= 32):
+            return cleaned
+        raise ValueError("audio_track_mode must be 'auto_mix' or a non-negative track index")
 
 
 class GeminiTestResult(BaseModel):
