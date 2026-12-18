@@ -279,6 +279,7 @@ def slice_local_clip_sync(
         src_h = int(media_metadata.get("height") or 1080)
         src_fps = float(media_metadata.get("fps") or 30.0)
         is_hdr = bool(media_metadata.get("is_hdr", False))
+        color_trc_raw = str(media_metadata.get("color_transfer") or "").lower()
         sar_raw = str(media_metadata.get("sample_aspect_ratio") or "1:1")
         raw_tracks = media_metadata.get("audio_tracks") or []
         audio_tracks = [
@@ -289,6 +290,7 @@ def slice_local_clip_sync(
         duration_sec = probed.duration_sec
         src_w, src_h, src_fps = probed.width, probed.height, probed.fps
         is_hdr = probed.is_hdr
+        color_trc_raw = str(probed.color_transfer or "").lower()
         sar_raw = probed.sample_aspect_ratio
         audio_tracks = probed.audio_tracks
 
@@ -345,15 +347,22 @@ def slice_local_clip_sync(
     elif src_h > src_w and src_w > 1080:
         vf_parts.append("scale=1080:-2")
 
+    hdr_trc = "arib-std-b67" if "arib" in color_trc_raw else "smpte2084"
     hdr_sdr_chain = (
-        "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
-        "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+        f"setparams=color_primaries=bt2020:color_trc={hdr_trc}:colorspace=bt2020nc,"
+        f"zscale=tin={hdr_trc}:pin=bt2020:min=bt2020nc:t=linear:npl=100,format=gbrpf32le,"
+        "zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+        "zscale=t=bt709:m=bt709:r=tv,"
+        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p"
     )
     sdr_tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
     vf_candidates = (
-        [",".join(vf_parts + [hdr_sdr_chain]), ",".join(vf_parts + ["format=yuv420p"])]
+        [
+            ",".join(vf_parts + [hdr_sdr_chain]),
+            ",".join(vf_parts + ["setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p"]),
+        ]
         if is_hdr
-        else [",".join(vf_parts + ["format=yuv420p"])]
+        else [",".join(vf_parts + ["setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=yuv420p"])]
     )
 
     tmp_video_path = sliced_video_path.with_name(f".{sliced_video_path.name}.tmp.mp4")

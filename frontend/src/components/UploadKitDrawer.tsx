@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
+import { useDialogFocusTrap } from "@/hooks/useDialogFocusTrap";
 import { getClipMediaUrls, openOutputFolder } from "@/lib/api";
 import type { ClipCandidate } from "@/types";
 
@@ -30,6 +31,7 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
   onPreviewShort,
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const drawerRef = useDialogFocusTrap<HTMLDivElement>(Boolean(clip), onClose);
 
   if (!clip) return null;
 
@@ -125,7 +127,10 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
         onClick={onClose}
         className="fixed inset-0 bg-transparent cursor-default"
       />
-      <div className="relative z-10 w-full max-w-md bg-studio-900 border-l border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto h-full">
+      <div
+        ref={drawerRef}
+        className="relative z-10 w-full max-w-md bg-studio-900 border-l border-studio-700/80 shadow-2xl flex flex-col p-5 overflow-y-auto h-full"
+      >
         {/* Drawer Header */}
         <div className="flex items-center justify-between pb-4 border-b border-studio-800">
           <div>

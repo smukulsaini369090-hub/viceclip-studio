@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { useEffect, useState } from "react";
+import { useDialogFocusTrap } from "@/hooks/useDialogFocusTrap";
 import {
   getSettings,
   getSystemStatus,
@@ -55,6 +56,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onStatusUpdated,
 }) => {
+  const dialogRef = useDialogFocusTrap<HTMLDivElement>(isOpen, onClose);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [apiKey, setApiKey] = useState("");
@@ -228,7 +230,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onClick={onClose}
         className="fixed inset-0 bg-transparent cursor-default"
       />
-      <div className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-lg max-w-xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl">
+      <div
+        ref={dialogRef}
+        className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-lg max-w-xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-studio-800">
           <div>

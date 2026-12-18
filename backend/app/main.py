@@ -136,7 +136,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 app = FastAPI(
     title="VICECLIP STUDIO",
-    version="1.0.0",
+    version="2.0.0",
     description="Local-first AI viral video clipping studio engineered for viral Shorts",
     lifespan=lifespan,
 )
@@ -311,7 +311,7 @@ async def health_check() -> dict:
     return {
         "status": "healthy",
         "app": "VICECLIP STUDIO",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "ffmpeg_available": s.ffmpeg_ok,
         "encoder": s.encoder,
     }

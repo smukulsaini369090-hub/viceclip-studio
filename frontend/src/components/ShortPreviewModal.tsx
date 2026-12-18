@@ -10,7 +10,8 @@ import {
   X,
 } from "lucide-react";
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { useDialogFocusTrap } from "@/hooks/useDialogFocusTrap";
 import { getClipMediaUrls } from "@/lib/api";
 import type { ClipCandidate } from "@/types";
 
@@ -29,8 +30,7 @@ export const ShortPreviewModal: React.FC<ShortPreviewModalProps> = ({
 }) => {
   const [variant, setVariant] = useState<"A" | "B">("A");
   const [videoError, setVideoError] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useDialogFocusTrap<HTMLDivElement>(Boolean(clip), onClose);
 
   useEffect(() => {
     if (clip !== undefined) {
@@ -38,42 +38,6 @@ export const ShortPreviewModal: React.FC<ShortPreviewModalProps> = ({
       setVideoError(null);
     }
   }, [clip]);
-
-  // Accessible Escape + Tab focus trapping + focus restoration
-  useEffect(() => {
-    if (!clip) return;
-    const prevFocus = document.activeElement as HTMLElement | null;
-    closeBtnRef.current?.focus();
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-        return;
-      }
-      if (e.key === "Tab" && dialogRef.current) {
-        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      prevFocus?.focus?.();
-    };
-  }, [clip, onClose]);
 
   if (!clip) return null;
 
@@ -121,7 +85,6 @@ export const ShortPreviewModal: React.FC<ShortPreviewModalProps> = ({
 
           <button
             type="button"
-            ref={closeBtnRef}
             onClick={onClose}
             aria-label="Close short video preview"
             className="p-2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg bg-studio-800 hover:bg-studio-700 text-studio-400 hover:text-white transition-colors shrink-0"

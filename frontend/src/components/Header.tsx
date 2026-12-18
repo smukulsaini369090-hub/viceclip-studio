@@ -69,6 +69,8 @@ export const Header: React.FC<HeaderProps> = ({
     ? "Detecting hardware..."
     : hp?.badge_label || `${activeEncoder} (${modeTag})`;
   const hasDedicatedVram = Boolean(hp?.gpu_vendor === "nvidia" && (hp.vram_total_mb || 0) > 0);
+  const canonicalVramTotal =
+    hasDedicatedVram && vramTotalMb > 0 ? vramTotalMb : hp?.vram_total_mb || 0;
   const memLabel = hasDedicatedVram
     ? `${vramUsedMb} / ${vramTotalMb} MB`
     : hp
@@ -179,7 +181,10 @@ export const Header: React.FC<HeaderProps> = ({
                 System RAM: <span className="text-studio-100 tabular-nums">{hp.ram_total_gb.toFixed(1)} GB</span>
               </div>
               <div>
-                GPU / VRAM: <span className="text-studio-100 tabular-nums">{hp.vram_total_mb > 0 ? `${hp.vram_total_mb} MB` : hp.gpu_vendor.toUpperCase()}</span>
+                GPU / VRAM:{" "}
+                <span className="text-studio-100 tabular-nums">
+                  {canonicalVramTotal > 0 ? `${canonicalVramTotal} MB` : hp.gpu_vendor.toUpperCase()}
+                </span>
               </div>
               <div className="col-span-2">
                 Encoder Ladder:{" "}

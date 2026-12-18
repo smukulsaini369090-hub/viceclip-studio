@@ -24,7 +24,8 @@ import {
   ZoomIn,
 } from "lucide-react";
 import type React from "react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useDialogFocusTrap } from "@/hooks/useDialogFocusTrap";
 import { parseManualGemini } from "@/lib/api";
 import { LocalVideoPanel } from "@/components/LocalVideoPanel";
 import type { ContentPreset, LocalSelection, RenderSettings } from "@/types";
@@ -83,15 +84,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   const [pastedJson, setPastedJson] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
   const [isParsing, setIsParsing] = useState(false);
-
-  useEffect(() => {
-    if (!showManualModal) return;
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowManualModal(false);
-    };
-    window.addEventListener("keydown", handleEsc);
-    return () => window.removeEventListener("keydown", handleEsc);
-  }, [showManualModal]);
+  const manualDialogRef = useDialogFocusTrap<HTMLDivElement>(showManualModal, () => setShowManualModal(false));
 
   const handleCopyPrompt = async () => {
     if (!manualPrompt) return;
@@ -535,7 +528,10 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             onClick={() => setShowManualModal(false)}
             className="fixed inset-0 bg-transparent cursor-default"
           />
-          <div className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl">
+          <div
+            ref={manualDialogRef}
+            className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col p-5 shadow-2xl"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-studio-800">
               <div>
                 <h3 className="font-medium text-studio-100 text-sm tracking-tight flex items-center gap-2">

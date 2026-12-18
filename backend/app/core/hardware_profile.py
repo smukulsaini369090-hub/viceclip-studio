@@ -310,31 +310,61 @@ def _detect_ram_gb() -> tuple[float, float]:
 
 
 def _detect_nvidia_gpu() -> tuple[bool, str, int, int, bool]:
-    """Return `(present, name, total_mb, free_mb, cuda_available)`."""
+    """Return `(present, name, total_mb, free_mb, cuda_available)` preferring NVML for canonical MB parity."""
     cuda_ok = False
     name = ""
     total_mb = 0
     free_mb = 0
 
+    # 1. Prefer pynvml (canonical source shared with vram_manager.py — avoids 6143 vs 6144 MB mismatch)
+    nvml_lock = _CACHE_LOCK
+    with nvml_lock:
+        initialized = False
+        try:
+            import pynvml  # type: ignore[import-untyped]
+
+            pynvml.nvmlInit()
+            initialized = True
+            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            total_mb = int(info.total / (1024 * 1024))
+            free_mb = int(info.free / (1024 * 1024))
+            raw_name = pynvml.nvmlDeviceGetName(handle)
+            name = raw_name.decode("utf-8", errors="replace") if isinstance(raw_name, bytes) else str(raw_name)
+        except Exception as exc:
+            logger.debug("pynvml hardware profile probe unavailable: %s", exc)
+        finally:
+            if initialized:
+                try:
+                    import pynvml  # type: ignore[import-untyped]
+
+                    pynvml.nvmlShutdown()
+                except Exception:
+                    pass
+
+    # 2. Check PyTorch CUDA availability (and fallback VRAM/name if NVML was unavailable)
     try:
         import torch
 
         cuda_ok = bool(torch.cuda.is_available())
         if cuda_ok:
-            name = str(torch.cuda.get_device_name(0) or "")
-            props = torch.cuda.get_device_properties(0)
-            total_mb = int(props.total_memory / (1024 * 1024))
-            try:
-                free_b, total_b = torch.cuda.mem_get_info(0)
-                free_mb = int(free_b / (1024 * 1024))
-                total_mb = int(total_b / (1024 * 1024))
-            except Exception:
-                free_mb = max(0, total_mb // 2)
+            if not name:
+                name = str(torch.cuda.get_device_name(0) or "")
+            if total_mb <= 0:
+                props = torch.cuda.get_device_properties(0)
+                total_mb = int(props.total_memory / (1024 * 1024))
+                try:
+                    free_b, total_b = torch.cuda.mem_get_info(0)
+                    free_mb = int(free_b / (1024 * 1024))
+                    total_mb = int(total_b / (1024 * 1024))
+                except Exception:
+                    free_mb = max(0, total_mb // 2)
     except ImportError:
         pass
     except Exception as exc:
         logger.debug("torch CUDA probe skipped: %s", exc)
 
+    # 3. Final fallback to nvidia-smi if neither NVML nor PyTorch supplied VRAM/name
     if total_mb <= 0 or not name:
         res = _run_probe(
             ["nvidia-smi", "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
@@ -346,8 +376,9 @@ def _detect_nvidia_gpu() -> tuple[bool, str, int, int, bool]:
             if len(parts) >= 3:
                 name = name or parts[0]
                 try:
-                    total_mb = int(float(parts[1]))
-                    free_mb = int(float(parts[2]))
+                    if total_mb <= 0:
+                        total_mb = int(float(parts[1]))
+                        free_mb = int(float(parts[2]))
                 except ValueError:
                     pass
 

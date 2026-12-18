@@ -141,25 +141,63 @@ def test_hdr_10bit_input_normalizes_to_8bit_yuv420p(chaos_env):
     assert v_stream["pix_fmt"] == "yuv420p"
 
 
-def test_rotated_vertical_video_swaps_display_dimensions(chaos_env):
-    ff, _ = _ff_bins()
-    src = chaos_env["tmp_path"] / "phone_vertical.mp4"
+def _patch_mp4_tkhd_rotation(mp4_path: Path, degrees: int) -> None:
+    """Write a standard ISO BMFF 3x3 tkhd rotation matrix (90 or -90 deg) cleanly into an MP4."""
+    import struct
+
+    raw = bytearray(mp4_path.read_bytes())
+    idx = raw.find(b"tkhd")
+    assert idx != -1, "MP4 fixture missing tkhd box"
+    version = raw[idx + 4]
+    mat_off = idx + 4 + (52 if version == 1 else 40)
+    if degrees == 90:
+        matrix = struct.pack(">9i", 0, 0x00010000, 0, -0x00010000, 0, 0, 0, 0, 0x40000000)
+    elif degrees == -90:
+        matrix = struct.pack(">9i", 0, -0x00010000, 0, 0x00010000, 0, 0, 0, 0, 0x40000000)
+    else:
+        raise ValueError(f"Unsupported rotation degrees: {degrees}")
+    raw[mat_off : mat_off + 36] = matrix
+    mp4_path.write_bytes(raw)
+
+
+@pytest.mark.parametrize("matrix_deg", [90, -90])
+def test_rotated_vertical_video_swaps_display_dimensions(chaos_env, matrix_deg: int):
+    ff, ffprobe = _ff_bins()
+    src = chaos_env["tmp_path"] / f"phone_vertical_{'cw' if matrix_deg == 90 else 'ccw'}.mp4"
     r = subprocess.run(
         [
             ff, "-y", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=30",
-            "-display_rotation:v:0", "90",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2:sample_rate=48000",
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest",
             str(src),
         ],
         capture_output=True, text=True, timeout=30,
     )
-    if r.returncode != 0:
-        pytest.skip("FFmpeg lacks -display_rotation input option")
+    assert r.returncode == 0, r.stderr
+    _patch_mp4_tkhd_rotation(src, matrix_deg)
 
     meta = local_extractor.probe_local_video(str(src))
     assert meta.rotation in (90, 270)
+    assert meta.coded_width == 640 and meta.coded_height == 360
     assert meta.width == 360 and meta.height == 640
+
+    out_dir = chaos_env["tmp_path"] / f"rot_out_{'cw' if matrix_deg == 90 else 'ccw'}"
+    sliced = slice_local_clip_sync(
+        source_video=str(src),
+        clip_id="rot_clip",
+        start_sec=0.0,
+        end_sec=1.5,
+        output_dir=str(out_dir),
+        media_metadata=meta.model_dump(),
+        use_nvenc=False,
+    )
+    info = _probe(ffprobe, Path(sliced.video_path))
+    v_stream = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert int(v_stream["width"]) == 360
+    assert int(v_stream["height"]) == 640
+    assert v_stream["pix_fmt"] == "yuv420p"
 
 
 def test_hostile_unicode_and_special_char_filename(chaos_env):

@@ -2,7 +2,7 @@
 
 import { Command, Keyboard, X } from "lucide-react";
 import type React from "react";
-import { useEffect } from "react";
+import { useDialogFocusTrap } from "@/hooks/useDialogFocusTrap";
 
 interface KeyboardShortcutsModalProps {
   isOpen: boolean;
@@ -31,15 +31,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
   isOpen,
   onClose,
 }) => {
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  const dialogRef = useDialogFocusTrap<HTMLDivElement>(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -58,7 +50,10 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
         onClick={onClose}
         className="fixed inset-0 bg-transparent cursor-default"
       />
-      <div className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-xl max-w-lg w-full max-h-[85vh] flex flex-col p-5 shadow-2xl ring-1 ring-white/5">
+      <div
+        ref={dialogRef}
+        className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-xl max-w-lg w-full max-h-[85vh] flex flex-col p-5 shadow-2xl ring-1 ring-white/5"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-studio-800">
           <div>

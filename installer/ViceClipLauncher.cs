@@ -1237,7 +1237,7 @@ namespace ViceClipLauncher
             {
                 if (key == null) return;
                 key.SetValue("DisplayName", "ViceClip Studio");
-                key.SetValue("DisplayVersion", "1.0.0");
+                key.SetValue("DisplayVersion", "2.0.0");
                 key.SetValue("Publisher", "ViceClip Studio Open Source");
                 key.SetValue("InstallLocation", installDir);
                 key.SetValue("DisplayIcon", File.Exists(icoPath) ? icoPath : launcherExe);
@@ -1361,7 +1361,7 @@ namespace ViceClipLauncher
                 string a = (args[i] ?? "").Trim().ToLowerInvariant();
                 if (a == "--version" || a == "-v" || a == "--help" || a == "-h")
                 {
-                    Console.WriteLine("ViceClipStudio Launcher v1.0.0 (" + exeDir + ")");
+                    Console.WriteLine("ViceClipStudio Launcher v2.0.0 (" + exeDir + ")");
                     return 0;
                 }
                 if (a == "--uninstall") uninstall = true;

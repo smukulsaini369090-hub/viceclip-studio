@@ -123,14 +123,17 @@ async def get_system_status() -> SystemStatus:
     caps = cfg.check_capabilities(force_refresh=False)
     vram = await get_vram_manager().get_vram_status_async()
     mode = cfg.resolved_worker_mode
-    hp = caps.get("hardware_profile") or {}
+    hp = dict(caps.get("hardware_profile") or {})
+    canonical_vram_mb = int(vram["total_mb"])
+    if hp.get("gpu_vendor") == "nvidia" and canonical_vram_mb > 0:
+        hp["vram_total_mb"] = canonical_vram_mb
 
     return SystemStatus(
         ffmpeg_available=caps["ffmpeg"],
         nvenc_available=caps["nvenc"],
         cuda_available=caps["cuda"],
         cuda_device=caps["cuda_device"],
-        vram_total_mb=vram["total_mb"],
+        vram_total_mb=canonical_vram_mb,
         encoder=caps["encoder"],
         verified_encoders=list(caps.get("verified_encoders") or [caps["encoder"]]),
         python_version=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",

@@ -3,6 +3,7 @@
 import { AlertTriangle, CheckCircle2, Clock, ListVideo, Loader2, Plus, Trash2, X } from "lucide-react";
 import type React from "react";
 import { useCallback, useEffect, useState } from "react";
+import { useDialogFocusTrap } from "@/hooks/useDialogFocusTrap";
 import { deleteBatchJob, enqueueBatch, listBatchJobs } from "@/lib/api";
 import type { BatchJob, RenderSettings } from "@/types";
 
@@ -17,6 +18,7 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
   onClose,
   settings,
 }) => {
+  const dialogRef = useDialogFocusTrap<HTMLDivElement>(isOpen, onClose);
   const [jobs, setJobs] = useState<BatchJob[]>([]);
   const [urlsText, setUrlsText] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -86,7 +88,10 @@ export const BatchQueueModal: React.FC<BatchQueueModalProps> = ({
         onClick={onClose}
         className="fixed inset-0 bg-transparent cursor-default"
       />
-      <div className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-lg max-w-2xl w-full max-h-[85vh] flex flex-col p-5 shadow-2xl">
+      <div
+        ref={dialogRef}
+        className="relative z-10 bg-studio-900 border border-studio-700/80 rounded-lg max-w-2xl w-full max-h-[85vh] flex flex-col p-5 shadow-2xl"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-studio-800">
           <div>

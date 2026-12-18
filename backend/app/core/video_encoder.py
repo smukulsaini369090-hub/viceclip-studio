@@ -131,9 +131,6 @@ def build_encoder_args(
             "-pix_fmt", "yuv420p",
             "-allow_sw", "1",
             "-realtime", "0",
-            "-color_primaries", "bt709",
-            "-color_trc", "bt709",
-            "-colorspace", "bt709",
             *r_args,
         ]
 

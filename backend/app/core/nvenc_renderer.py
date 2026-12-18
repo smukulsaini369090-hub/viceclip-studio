@@ -401,7 +401,9 @@ def render_dual_hook_single_pass_sync(
     vaapi_dev = hp.get("vaapi_device")
     enc_suffix = build_encoder_filter_suffix(encoder_name)
     pre_args = build_vaapi_pre_input_args(encoder_name, vaapi_dev)
-    ass_suffix = f",{enc_suffix}" if enc_suffix else ""
+    # Pin explicit BT.709 color parameters inside the filtergraph so H.264 VUI & MP4 colr boxes always match
+    setparams_bt709 = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+    ass_suffix = f",{setparams_bt709},{enc_suffix}" if enc_suffix else f",{setparams_bt709}"
     safe_threads = int(hp.get("safe_cpu_threads") or 0)
     thread_flag = str(safe_threads) if safe_threads > 0 else "0"
 
@@ -416,6 +418,13 @@ def render_dual_hook_single_pass_sync(
     enc_args_a = _build_encoder_args(encoder_name, target_fps)
     enc_args_b = _build_encoder_args(encoder_name, target_fps)
 
+    sdr_color_tags = [
+        "-color_primaries", "bt709",
+        "-color_trc", "bt709",
+        "-colorspace", "bt709",
+        "-color_range", "tv",
+    ]
+
     cmd = [
         ffmpeg_bin, "-y", "-loglevel", "error", "-threads", thread_flag,
         *pre_args,
@@ -425,11 +434,13 @@ def render_dual_hook_single_pass_sync(
         "-map", "[vout_a]", "-map", "[aout_a]",
         "-map_metadata", "-1",
         *enc_args_a,
+        *sdr_color_tags,
         "-ac", "2", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(tmp_a),
         "-map", "[vout_b]", "-map", "[aout_b]",
         "-map_metadata", "-1",
         *enc_args_b,
+        *sdr_color_tags,
         "-ac", "2", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(tmp_b),
     ]
@@ -551,7 +562,8 @@ def render_short_sync(
         if tmp_file.exists():
             tmp_file.unlink()
         enc_suffix = build_encoder_filter_suffix(candidate_enc)
-        ass_suffix = f",{enc_suffix}" if enc_suffix else ""
+        setparams_bt709 = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+        ass_suffix = f",{setparams_bt709},{enc_suffix}" if enc_suffix else f",{setparams_bt709}"
         filter_complex = f"{video_stage};[v_pre_ass]ass={safe_ass_arg}{ass_suffix}[vout]"
         pre_args = build_vaapi_pre_input_args(candidate_enc, vaapi_dev)
 
@@ -568,6 +580,12 @@ def render_short_sync(
         else:
             encoder_args = _build_encoder_args(candidate_enc, target_fps)
 
+        sdr_color_tags = [
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-colorspace", "bt709",
+            "-color_range", "tv",
+        ]
         cmd = [
             ffmpeg_bin, "-y", "-loglevel", "error", "-threads", thread_flag,
             *pre_args,
@@ -579,6 +597,7 @@ def render_short_sync(
             "-map_metadata", "-1",
             "-af", audio_filter,
             *encoder_args,
+            *sdr_color_tags,
             "-ac", "2", "-ar", "48000",
             "-c:a", "aac", "-b:a", "192k",
             "-movflags", "+faststart",
