@@ -6,8 +6,8 @@ ViceClip Studio v2.0.0 graduates the studio to a cross-platform (Windows, macOS,
 
 | Artifact | Size | SHA-256 |
 | :--- | ---: | :--- |
-| `ViceClipStudio.exe` | 1,068,544 bytes (1.02 MB) | `2e266e9f7c899453e67010149a678e3f3e6bbf03e37e7a097030fcaa70a1982c` |
-| `ViceClip-Studio-Portable.zip` | 991,171 bytes (0.95 MB) | `3e4b27b7d0863a964cfa9ee60dc689010dfabf245c8b01524f39129fc615f902` |
+| `ViceClipStudio.exe` | 1,073,664 bytes (1.02 MB) | `e2638472adfe2534a7933c1142ca9ed0a9c6a69c99dadd8d92440d8f5c2d42ad` |
+| `ViceClip-Studio-Portable.zip` | 996,051 bytes (0.95 MB) | `aebe5901343c5e13093964677164e4cea0f29446a8f934f44a19c6f28aef240c` |
 
 Verify on Windows PowerShell:
 

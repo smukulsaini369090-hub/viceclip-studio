@@ -240,7 +240,7 @@ app.add_middleware(
     allow_origins=get_settings().allowed_cors_origins,
     allow_origin_regex=r"^https://viceclip-studio(?:-[a-z0-9-]+)?\.vercel\.app$",
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Worker-Token", "Range", "Accept"],
     expose_headers=["Content-Disposition", "Content-Length", "Content-Range"],
 )

@@ -153,6 +153,18 @@ def test_strict_cors_and_static_media_token_guard() -> None:
                     },
                 )
                 assert preflight_ok.headers.get("access-control-allow-origin") == "https://viceclip-studio.vercel.app"
+
+                preflight_put = client.options(
+                    "/api/ingest/local/upload/ul_test123/chunk?offset=0",
+                    headers={
+                        "Origin": "http://127.0.0.1:3000",
+                        "Access-Control-Request-Method": "PUT",
+                        "Access-Control-Request-Headers": "content-type",
+                    },
+                )
+                assert preflight_put.status_code == 200
+                assert preflight_put.headers.get("access-control-allow-origin") == "http://127.0.0.1:3000"
+                assert "PUT" in (preflight_put.headers.get("access-control-allow-methods") or "")
                 assert preflight_ok.headers.get("access-control-allow-credentials") != "true"
 
                 # Third-party arbitrary .vercel.app and domain-suffix spoofing are rejected
@@ -183,3 +195,48 @@ def test_strict_cors_and_static_media_token_guard() -> None:
         cfg.worker_mode = orig_mode
         cfg.worker_access_token = orig_tok
         cfg.output_dir = orig_out
+
+
+def test_cache_endpoint_clears_missing_media_paths_without_deleting_history(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.api import analysis as analysis_mod
+    from app.main import app
+
+    async def fake_get_video(vid: str):
+        return {
+            "video_id": vid,
+            "source_type": "youtube",
+            "title": "Orphaned Demo",
+            "download_path": "",
+            "audio_path": r"C:\nonexistent\missing_dir\audio.m4a",
+        }
+
+    async def fake_get_clips(vid: str):
+        return [
+            {
+                "clip_id": "clip_1",
+                "video_id": vid,
+                "status": "completed",
+                "output_path_a": r"C:\nonexistent\missing_dir\clip_1_variant_A.mp4",
+                "output_path_b": r"C:\nonexistent\missing_dir\clip_1_variant_B.mp4",
+                "cover_path": r"C:\nonexistent\missing_dir\clip_1_cover.png",
+            }
+        ]
+
+    monkeypatch.setattr(analysis_mod, "cache_get_video", fake_get_video)
+    monkeypatch.setattr(analysis_mod, "clips_get_by_video", fake_get_clips)
+
+    with TestClient(app) as client:
+        res = client.get("/api/cache/RjjynfWtLMw")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["video"]["audio_path"] == ""
+        c = body["clips"][0]
+        assert c["status"] == "pending"
+        assert c["media_missing"] is True
+        assert c["output_path_a"] == ""
+        assert c["output_path_b"] == ""
+        assert c["cover_path"] == ""
+        assert c["variant_a_url"] is None
+        assert c["cover_image_url"] is None

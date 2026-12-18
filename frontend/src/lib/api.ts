@@ -158,7 +158,15 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     ...((options.headers as Record<string, string>) || {}),
   };
 
-  const res = await fetch(url, { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(url, { ...options, headers });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new Error(
+      `Could not reach the editing backend at ${getWorkerBaseUrl()}. Confirm the backend server is running and CORS allows this origin.`
+    );
+  }
   if (!res.ok) {
     let errMsg = `Request failed (${res.status})`;
     try {
@@ -253,12 +261,20 @@ export async function uploadLocalChunk(
     ...(tok ? { "X-Worker-Token": tok } : {}),
   };
 
-  const res = await fetch(url, {
-    method: "PUT",
-    headers,
-    body: chunk,
-    signal,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "PUT",
+      headers,
+      body: chunk,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new Error(
+      `Video chunk upload failed to reach ${getWorkerBaseUrl()}. Verify the backend server is running and allows cross-origin PUT uploads, then try again.`
+    );
+  }
   if (!res.ok) {
     let errMsg = `Chunk upload failed (${res.status})`;
     try {

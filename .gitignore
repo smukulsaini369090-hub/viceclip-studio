@@ -89,3 +89,8 @@ models/
 *.pt
 playwright-report/
 test-results/
+.mypy_cache/
+.ruff_cache/
+backend/.pytest_cache/
+*.tsbuildinfo
+* ([0-9])*

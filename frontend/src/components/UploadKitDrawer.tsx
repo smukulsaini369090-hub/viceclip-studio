@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import type React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useDialogFocusTrap } from "@/hooks/useDialogFocusTrap";
 import { getClipMediaUrls, openOutputFolder } from "@/lib/api";
 import type { ClipCandidate } from "@/types";
@@ -31,7 +31,12 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
   onPreviewShort,
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [coverFailed, setCoverFailed] = useState(false);
   const drawerRef = useDialogFocusTrap<HTMLDivElement>(Boolean(clip), onClose);
+
+  useEffect(() => {
+    setCoverFailed(false);
+  }, [clip?.clip_id]);
 
   if (!clip) return null;
 
@@ -259,15 +264,20 @@ export const UploadKitDrawer: React.FC<UploadKitDrawerProps> = ({
                   </a>
                 )}
               </div>
-              {media.coverUrl && (
+              {media.coverUrl && !coverFailed ? (
                 <div className="rounded-md overflow-hidden border border-studio-800 bg-black aspect-[9/16] max-h-44 w-24 mx-auto">
                   <img
                     src={media.coverUrl}
                     alt={`${clip.title_hook} cover frame`}
+                    onError={() => setCoverFailed(true)}
                     className="w-full h-full object-cover"
                   />
                 </div>
-              )}
+              ) : media.coverUrl ? (
+                <div className="rounded-md border border-dashed border-studio-700 bg-studio-900/70 px-3 py-4 text-center text-[11px] font-mono text-studio-400">
+                  Cover image unavailable on disk
+                </div>
+              ) : null}
               {onPreviewShort && (
                 <button
                   type="button"

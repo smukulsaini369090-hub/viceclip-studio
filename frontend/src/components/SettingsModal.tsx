@@ -286,8 +286,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <div className="sm:col-span-2">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div className="sm:col-span-7">
                 <input
                   type="text"
                   value={workerUrl}
@@ -296,7 +296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-full bg-studio-900 border border-studio-800 focus:border-studio-600 rounded px-3 py-2 text-xs font-mono text-studio-100 placeholder-studio-500 outline-none"
                 />
               </div>
-              <div>
+              <div className="sm:col-span-5">
                 <input
                   type="password"
                   value={workerToken}

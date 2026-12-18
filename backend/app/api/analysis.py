@@ -8,6 +8,7 @@ and SQLite Smart Cache management.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import ValidationError
@@ -140,13 +141,46 @@ async def get_cached_video_endpoint(video_id: str) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    video = await cache_get_video(clean_video_id)
+    video = dict(await cache_get_video(clean_video_id) or {})
     if not video:
         raise HTTPException(status_code=404, detail=f"Video {clean_video_id} not found in cache")
 
-    clips = await clips_get_by_video(clean_video_id)
+    raw_clips = await clips_get_by_video(clean_video_id)
+
+    # Hydrate truthfully against actual disk existence so removed/cleaned media
+    # never triggers dead 404 video players, audio fetches, or broken cover icons.
+    if video.get("source_type") != "local_file":
+        for media_key in ("download_path", "audio_path"):
+            p = video.get(media_key)
+            if p and not Path(p).is_file():
+                video[media_key] = ""
+
+    clips: list[dict] = []
+    for raw_clip in raw_clips:
+        c = dict(raw_clip)
+        path_a = c.get("output_path_a") or ""
+        path_b = c.get("output_path_b") or ""
+        cover_p = c.get("cover_path") or ""
+        missing_a = bool(path_a) and not Path(path_a).is_file()
+        missing_b = bool(path_b) and not Path(path_b).is_file()
+        missing_cover = bool(cover_p) and not Path(cover_p).is_file()
+        if missing_a:
+            c["output_path_a"] = ""
+            c["variant_a_url"] = None
+            c["variant_a_download_url"] = None
+            if c.get("status") == "completed":
+                c["status"] = "pending"
+                c["media_missing"] = True
+        if missing_b:
+            c["output_path_b"] = ""
+            c["variant_b_url"] = None
+            c["variant_b_download_url"] = None
+        if missing_cover:
+            c["cover_path"] = ""
+            c["cover_image_url"] = None
+        clips.append(c)
+
     if get_settings().resolved_worker_mode == "cloud":
-        video = dict(video)
         for path_key in ("download_path", "audio_path", "local_file_path"):
             if path_key in video and video[path_key]:
                 video[path_key] = ""

@@ -296,9 +296,9 @@ export default function StudioPage() {
 
       const mediaFile = res.download_path
         ? `${res.video_id}.mp4`
-        : (res.audio_path ? res.audio_path.split(/[\\/]/).pop() : `${res.video_id}.m4a`);
+        : (res.audio_path ? res.audio_path.split(/[\\/]/).pop() : "");
       setThumbnailUrl(resolveAuthMediaUrl(res.thumbnail_url || ""));
-      setVideoSrc(resolveAuthMediaUrl(`/cache/${res.video_id}/${mediaFile}`));
+      setVideoSrc(mediaFile ? resolveAuthMediaUrl(`/cache/${res.video_id}/${mediaFile}`) : "");
 
       // Isolate optional signal fetch so clips never fail if cache hydrate hiccups
       try {
@@ -411,8 +411,8 @@ export default function StudioPage() {
         setThumbnailUrl(resolveAuthMediaUrl(res.video.thumbnail_url || ""));
         const cachedFile = res.video.download_path
           ? `${videoId}.mp4`
-          : (res.video.audio_path ? res.video.audio_path.split(/[\\/]/).pop() : `${videoId}.m4a`);
-        setVideoSrc(resolveAuthMediaUrl(`/cache/${videoId}/${cachedFile}`));
+          : (res.video.audio_path ? res.video.audio_path.split(/[\\/]/).pop() : "");
+        setVideoSrc(cachedFile ? resolveAuthMediaUrl(`/cache/${videoId}/${cachedFile}`) : "");
         setSourceTab("youtube");
       }
       setLastRenderedClip(null);
