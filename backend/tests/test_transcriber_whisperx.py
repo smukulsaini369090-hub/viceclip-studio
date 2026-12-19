@@ -73,6 +73,19 @@ async def test_transcribe_audio_cuda_oom_recovers_on_cpu_and_runs_sequential_whi
         ]
 
     monkeypatch.setattr("app.config.ViceClipSettings.cuda_ok", property(lambda self: True))
+    monkeypatch.setattr(
+        "app.config.ViceClipSettings.hardware_profile_dict",
+        property(
+            lambda self: {
+                "whisper_backend": "faster-whisper",
+                "whisper_model_size": "small",
+                "whisper_compute_type": "int8_float16",
+                "whisper_device": "cuda",
+                "whisper_cpu_threads": 2,
+                "whisper_beam_size": 2,
+            }
+        ),
+    )
     monkeypatch.setattr("app.core.transcriber._run_whisper_sync", fake_whisper_sync)
     monkeypatch.setattr("app.core.transcriber._run_whisperx_align_sync", fake_align_sync)
     monkeypatch.setattr("app.core.vram_manager.flush_gpu_memory", lambda **kw: None)

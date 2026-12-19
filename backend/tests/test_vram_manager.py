@@ -23,11 +23,25 @@ def test_gpu_stages_include_whisperx_and_kokoro() -> None:
     assert GPUStage.KOKORO_TTS.value == "kokoro_tts_synthesis"
 
 
-def test_is_cuda_oom_error_detection() -> None:
-    """Detect real PyTorch CUDA OOM plus NVENC / cuBLAS allocation errors."""
-    import torch
+def test_is_cuda_oom_error_detection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Detect real PyTorch CUDA OOM plus NVENC / cuBLAS allocation errors (works with or without torch)."""
+    import sys
+    import types
 
-    oom_cls = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", RuntimeError)
+    try:
+        import torch
+
+        oom_cls = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", RuntimeError)
+    except ImportError:
+        class _FakeCudaOOM(RuntimeError):
+            pass
+
+        fake_cuda = types.SimpleNamespace(OutOfMemoryError=_FakeCudaOOM)
+        fake_torch = types.ModuleType("torch")
+        fake_torch.__dict__["cuda"] = fake_cuda
+        monkeypatch.setitem(sys.modules, "torch", fake_torch)
+        oom_cls = _FakeCudaOOM
+
     assert is_cuda_oom_error(oom_cls("CUDA out of memory"))
     assert is_cuda_oom_error(RuntimeError("CUDA error: out of memory while allocating"))
     assert is_cuda_oom_error(RuntimeError("CUBLAS_STATUS_ALLOC_FAILED"))
