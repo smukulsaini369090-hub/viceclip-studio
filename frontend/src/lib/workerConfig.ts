@@ -49,6 +49,31 @@ export function normalizeWorkerUrl(raw: string): string {
   return sanitizeHttpUrl(trimmed, false) ?? DEFAULT_LOCAL_WORKER_URL;
 }
 
+function isExactLoopbackHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1" || lower === "[::1]";
+}
+
+function isAllowedQueryWorkerUrl(raw: string): string | null {
+  const safe = sanitizeHttpUrl(raw, false);
+  if (!safe) return null;
+  try {
+    const parsed = new URL(safe);
+    if (isExactLoopbackHost(parsed.hostname)) {
+      return parsed.origin;
+    }
+    if (parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.search || parsed.hash) {
+      return null;
+    }
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
 export function initWorkerFromUrlQuery(): void {
   if (typeof window === "undefined" || queryInitialized) return;
   queryInitialized = true;
@@ -57,13 +82,21 @@ export function initWorkerFromUrlQuery(): void {
     const paramUrl = params.get("worker");
     const paramToken = params.get("token");
     let mutated = false;
+    let acceptedWorkerUrl: string | null = null;
     if (paramUrl && paramUrl.trim()) {
-      window.localStorage.setItem(STORAGE_URL_KEY, normalizeWorkerUrl(paramUrl));
+      acceptedWorkerUrl = isAllowedQueryWorkerUrl(paramUrl);
+      if (acceptedWorkerUrl) {
+        window.localStorage.setItem(STORAGE_URL_KEY, acceptedWorkerUrl);
+      }
       params.delete("worker");
       mutated = true;
     }
     if (paramToken && paramToken.trim()) {
-      window.localStorage.setItem(STORAGE_TOKEN_KEY, paramToken.trim());
+      // Only persist URL-supplied token when paired with a validated worker URL or existing local worker
+      const activeTarget = acceptedWorkerUrl || window.localStorage.getItem(STORAGE_URL_KEY) || "";
+      if (acceptedWorkerUrl || isLocalWorkerUrl(activeTarget)) {
+        window.localStorage.setItem(STORAGE_TOKEN_KEY, paramToken.trim());
+      }
       params.delete("token");
       mutated = true;
     }
@@ -143,6 +176,12 @@ export function resetWorkerToLocal(): string {
 }
 
 export function isLocalWorkerUrl(url?: string): boolean {
-  const target = (url || getWorkerBaseUrl()).toLowerCase();
-  return target.includes("127.0.0.1") || target.includes("localhost");
+  const raw = (url || getWorkerBaseUrl()).trim();
+  const safe = sanitizeHttpUrl(raw, false);
+  if (!safe) return false;
+  try {
+    return isExactLoopbackHost(new URL(safe).hostname);
+  } catch {
+    return false;
+  }
 }

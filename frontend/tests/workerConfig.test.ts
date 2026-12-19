@@ -1,8 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach } from "vitest";
 import { resolveMediaUrl } from "@/lib/api";
-import { DEFAULT_LOCAL_WORKER_URL, normalizeWorkerUrl } from "@/lib/workerConfig";
+import {
+  DEFAULT_LOCAL_WORKER_URL,
+  isLocalWorkerUrl,
+  normalizeWorkerUrl,
+} from "@/lib/workerConfig";
 
 describe("workerConfig", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it("normalizes empty, localhost, and remote worker URLs safely", () => {
     expect(normalizeWorkerUrl("")).toBe(DEFAULT_LOCAL_WORKER_URL);
     expect(normalizeWorkerUrl("localhost:8000/")).toBe("http://localhost:8000");
@@ -21,5 +29,12 @@ describe("workerConfig", () => {
     expect(resolveMediaUrl("/output/clips/dQw4w9WgXcQ/clip_1_variant_A.mp4")).toBe(
       `${DEFAULT_LOCAL_WORKER_URL}/output/clips/dQw4w9WgXcQ/clip_1_variant_A.mp4`,
     );
+  });
+
+  it("prevents substring host bypasses in isLocalWorkerUrl", () => {
+    expect(isLocalWorkerUrl("http://127.0.0.1:8000")).toBe(true);
+    expect(isLocalWorkerUrl("http://localhost:8000")).toBe(true);
+    expect(isLocalWorkerUrl("https://evil.example/127.0.0.1")).toBe(false);
+    expect(isLocalWorkerUrl("https://localhost.attacker.example")).toBe(false);
   });
 });
