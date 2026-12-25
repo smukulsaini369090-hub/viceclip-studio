@@ -16,7 +16,7 @@ pydantic-settings>=2.6.0
 python-dotenv>=1.0.1
 
 # ── Database ─────────────────────────────────────────────────────────────────
-aiosqlite>=0.20.0
+aiosqlite>=0.22.1
 
 # ── Google Gemini AI SDK (official, NOT deprecated google-generativeai) ──────
 google-genai>=1.0.0
