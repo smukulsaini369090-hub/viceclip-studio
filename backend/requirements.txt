@@ -22,7 +22,7 @@ aiosqlite>=0.20.0
 google-genai>=1.0.0
 
 # ── YouTube Downloader ───────────────────────────────────────────────────────
-yt-dlp>=2024.11.0
+yt-dlp>=2026.12.12
 
 # ── Transcription (CUDA-accelerated) ────────────────────────────────────────
 faster-whisper>=1.1.0
