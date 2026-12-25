@@ -33,7 +33,7 @@ librosa>=0.10.2
 soundfile>=0.12.1
 
 # ── Video Analysis ───────────────────────────────────────────────────────────
-opencv-python>=4.10.0
+opencv-python>=5.1.0.95
 numpy>=1.26.0
 scenedetect>=0.6.4
 
