@@ -4,6 +4,14 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "VICECLIP STUDIO — GTA 6 Viral Video Clipping Studio",
   description: "Local-first AI viral video clipping studio engineered for GTA 6 YouTube Shorts on Windows 11 / RTX 3050",
+  icons: {
+    icon: [
+      { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico", sizes: "any" },
+    ],
+    shortcut: "/favicon.ico",
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
 };
 
 export default function RootLayout({

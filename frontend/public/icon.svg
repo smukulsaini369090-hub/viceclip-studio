@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="vcRim" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="vcPlay" x1="25" y1="16" x2="51" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="45%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="14" fill="#09090B" stroke="url(#vcRim)" stroke-width="3.4"/>
+  <rect x="16" y="17.5" width="5.5" height="29" rx="1.6" fill="#F4F4F5"/>
+  <path d="M26.5 18.2a1.6 1.6 0 0 1 2.42-1.37l21.6 13.8a1.6 1.6 0 0 1 0 2.74l-21.6 13.8A1.6 1.6 0 0 1 26.5 45.8V18.2z" fill="url(#vcPlay)"/>
+</svg>
